@@ -130,8 +130,10 @@ export async function readDocument(cwd: string, path: string, requireUtf8 = fals
     const head = Buffer.alloc(Math.min(info.size, tooLarge ? 4096 : TEXT_LIMIT))
     const { bytesRead } = await handle.read(head, 0, head.length, 0)
     const bytes = head.subarray(0, bytesRead)
-    if (requireUtf8 && !tooLarge && !isUtf8(bytes)) throw new WorkbenchError('encoding', '文件不是 UTF-8 编码，无法替换')
     const binary = bytes.includes(0)
+    if (requireUtf8 && !tooLarge && !binary && !isUtf8(bytes)) {
+      throw new WorkbenchError('encoding', '文件不是 UTF-8 编码，无法编辑或替换', 409)
+    }
     return {
       path: relativePath(root, absolute), content: binary || tooLarge ? '' : bytes.toString('utf8'),
       revision: revision(bytes, info.mtimeMs), size: info.size, binary, tooLarge,
@@ -162,7 +164,9 @@ export async function saveDocument(cwd: string, path: string, content: string, e
   try {
     const checkRevision = async () => {
       const checked = await workspacePath(cwd, path)
-      if (await realpath(checked.absolute) !== absolute || (await readDocument(cwd, path)).revision !== expected) {
+      const document = await readDocument(cwd, path, true)
+      if (document.binary || document.tooLarge) throw new WorkbenchError('not-editable', '只能保存 5 MiB 以内的 UTF-8 文本文件', 409)
+      if (await realpath(checked.absolute) !== absolute || document.revision !== expected) {
         throw new WorkbenchError('revision-conflict', 'file changed on disk; reload before saving', 409)
       }
     }
@@ -234,19 +238,41 @@ export function pdfWorkerAsset(): { path: string; type: string } {
 }
 
 interface ProcessResult { stdout: string; stderr: string; code: number }
-export function run(command: string, args: string[], cwd: string, timeout = PROCESS_TIMEOUT, signal?: AbortSignal, input?: string): Promise<ProcessResult> {
+export function run(command: string, args: string[], cwd: string, timeout = PROCESS_TIMEOUT, signal?: AbortSignal, input?: string, consume?: (chunk: string) => boolean): Promise<ProcessResult> {
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { cwd, shell: false, windowsHide: true })
     let stdout = ''; let stderr = ''; let settled = false
-    const timer = setTimeout(() => { child.kill(); if (!settled) reject(new WorkbenchError('timeout', `${command} timed out`, 504)) }, timeout)
-    const abort = () => { child.kill(); if (!settled) { settled = true; clearTimeout(timer); reject(new WorkbenchError('cancelled', `${command} cancelled`, 499)) } }
+    const finish = (complete: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      complete()
+    }
+    const timer = setTimeout(() => finish(() => {
+      child.kill()
+      reject(new WorkbenchError('timeout', `${command} timed out`, 504))
+    }), timeout)
+    const abort = () => finish(() => {
+      child.kill()
+      reject(new WorkbenchError('cancelled', `${command} cancelled`, 499))
+    })
     signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
     child.stdin.on('error', () => { /* Git can reject an input patch before reading it. */ })
     child.stdin.end(input)
-    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
-    child.on('error', error => { clearTimeout(timer); signal?.removeEventListener('abort', abort); if (!settled) { settled = true; reject(error) } })
-    child.on('close', code => { clearTimeout(timer); signal?.removeEventListener('abort', abort); if (!settled) { settled = true; resolvePromise({ stdout, stderr, code: code ?? 1 }) } })
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (settled) return
+      if (consume === undefined) { stdout += chunk; return }
+      try {
+        if (consume(chunk)) finish(() => { child.kill(); resolvePromise({ stdout, stderr, code: 0 }) })
+      } catch (error) {
+        finish(() => { child.kill(); reject(error) })
+      }
+    })
+    child.stderr.setEncoding('utf8').on('data', chunk => { if (!settled) stderr += chunk })
+    child.on('error', error => finish(() => reject(error)))
+    child.on('close', code => finish(() => resolvePromise({ stdout, stderr, code: code ?? 1 })))
   })
 }
 
@@ -324,14 +350,16 @@ export async function searchWorkspace(cwd: string, request: SearchRequest, signa
   args.push('--glob', '!**/.git', '--glob', '!**/.git/**', '--', request.query, '.')
   const indices = request.captureGroups ?? []
   if (!Array.isArray(indices) || indices.length > 99 || indices.some(n => !Number.isInteger(n) || n < 1 || n > 99)) throw new WorkbenchError('bad-request', '捕获组编号无效')
-  const result = await run(rg, args, root, PROCESS_TIMEOUT, signal)
-  if (result.code > 1) throw new WorkbenchError('search-failed', result.stderr || 'ripgrep failed', 500)
   const matches: SearchMatch[] = []
+  const byteLimit = 8 * 1024 * 1024
+  let retainedBytes = 0
+  let pending = ''
   let limited = false
-  parseMatches: for (const line of result.stdout.split('\n')) {
-    if (line === '') continue
+  const parseRecord = (line: string) => {
+    if (line === '') return
+    if (Buffer.byteLength(line) > byteLimit) { limited = true; return }
     const event = JSON.parse(line) as { type: string; data?: { path?: { text?: string }; lines?: { text?: string }; line_number?: number; submatches?: Array<{ start: number; end: number; match?: { text?: string } }> } }
-    if (event.type !== 'match' || event.data?.path?.text === undefined || event.data.lines?.text === undefined) continue
+    if (event.type !== 'match' || event.data?.path?.text === undefined || event.data.lines?.text === undefined) return
     const preview = event.data.lines.text.replace(/\r?\n$/, '')
     const lineHash = hashSearchLine(preview)
     const bytes = Buffer.from(preview)
@@ -341,7 +369,8 @@ export async function searchWorkspace(cwd: string, request: SearchRequest, signa
     for (const hit of event.data.submatches ?? []) {
       // Empty regexes can also match between the bytes of one UTF-8 code point.
       if (hit.start < bytes.length && (bytes[hit.start]! & 0xc0) === 0x80) continue
-      if (matches.length === 2000) { limited = true; break parseMatches }
+      retainedBytes += bytes.length + (hit.end - hit.start) + Buffer.byteLength(event.data.path.text) + 128
+      if (matches.length === 2000 || retainedBytes > byteLimit) { limited = true; return }
       column += bytes.toString('utf8', byteOffset, hit.start).length
       const match = hit.match?.text ?? ''
       const reportedPath = event.data.path.text
@@ -351,6 +380,20 @@ export async function searchWorkspace(cwd: string, request: SearchRequest, signa
       column += match.length
     }
   }
+  const result = await run(rg, args, root, PROCESS_TIMEOUT, signal, undefined, chunk => {
+    pending += chunk
+    let start = 0
+    for (let end = pending.indexOf('\n', start); end !== -1; end = pending.indexOf('\n', start)) {
+      parseRecord(pending.slice(start, end))
+      if (limited) return true
+      start = end + 1
+    }
+    pending = pending.slice(start)
+    if (pending.length > byteLimit || Buffer.byteLength(pending) > byteLimit) limited = true
+    return limited
+  })
+  if (result.code > 1) throw new WorkbenchError('search-failed', result.stderr || 'ripgrep failed', 500)
+  if (!limited) parseRecord(pending)
   if (matches.length && request.regex && indices.length) await attachSearchCaptures(rg, root, flags, request.query, indices, matches, signal)
   return { matches, limited }
 }

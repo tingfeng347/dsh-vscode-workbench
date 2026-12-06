@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileEntry, GitDiff, GitStatus, SearchMatch, SearchReplaceResult, SshConnection, SshHost } from '../../shared/types.ts'
 import { ApiError, api, waitForDelay } from '../transport/api.ts'
@@ -55,38 +55,58 @@ function Toggle({ pressed, label, icon, onClick }: { pressed: boolean; label: st
   return <button type="button" className="dvw-icon" title={label} aria-label={label} aria-pressed={pressed} onClick={onClick}><Icon name={icon}/></button>
 }
 
+const EMPTY_MATCHES: SearchMatch[] = []
+
 function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDisconnected }: Pick<Props, 'sessionId' | 'isDirty' | 'onOpen' | 'onChanged'> & { connection: SshConnection; onDisconnected(): void }) {
   const [query, setQuery] = useState('')
   const [replacement, setReplacement] = useState('')
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
   const [regex, setRegex] = useState(false)
-  const [matches, setMatches] = useState<SearchMatch[]>([])
-  const [limited, setLimited] = useState(false)
-  const [status, setStatus] = useState('')
-  const [busy, setBusy] = useState(false)
+  const criteria = useMemo(() => ({ query, caseSensitive, wholeWord, regex }), [query, caseSensitive, wholeWord, regex])
+  const [response, setResponse] = useState<{ criteria: typeof criteria; matches: SearchMatch[]; limited: boolean }>()
+  const matches = response?.criteria === criteria ? response.matches : EMPTY_MATCHES
+  const limited = response?.criteria === criteria && response.limited
+  const [notice, setNotice] = useState<{ criteria: typeof criteria; text: string }>()
+  const status = notice?.criteria === criteria ? notice.text : ''
+  const setStatus = (text: string) => setNotice({ criteria, text })
+  const [searching, setSearching] = useState<typeof criteria>()
+  const [replacing, setReplacing] = useState(false)
+  const busy = searching === criteria || replacing
+  const search = useRef<AbortController>()
+  const writing = useRef(false)
+  useLayoutEffect(() => () => {
+    search.current?.abort()
+    search.current = undefined
+  }, [criteria])
   const run = async () => {
-    if (query.trim() === '') return
-    setBusy(true)
+    if (query.trim() === '' || writing.current) return
+    search.current?.abort()
+    const controller = new AbortController()
+    search.current = controller
+    setSearching(criteria)
+    setResponse(undefined)
     setStatus('正在搜索…')
     try {
       const result = await api<{ matches: SearchMatch[]; limited: boolean }>('ssh.search', {
-        sessionId, connectionId: connection.id, query, caseSensitive, wholeWord, regex,
-      })
-      setMatches(result.matches)
-      setLimited(result.limited)
-      setStatus(result.matches.length === 0 ? '没有匹配' : `${result.matches.length} 处匹配${result.limited ? '（已限制）' : ''}`)
+        sessionId, connectionId: connection.id, ...criteria,
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      setResponse({ criteria, ...result })
+      setStatus(result.matches.length === 0 && !result.limited ? '没有匹配' : `${result.matches.length} 处匹配${result.limited ? '（已限制）' : ''}`)
     } catch (error) {
-      setMatches([])
-      setLimited(false)
+      if (controller.signal.aborted) return
       if (sshDisconnected(error)) onDisconnected()
       else setStatus(errorText(error))
     } finally {
-      setBusy(false)
+      if (search.current === controller) {
+        search.current = undefined
+        setSearching(undefined)
+      }
     }
   }
   const replaceAll = async () => {
-    if (matches.length === 0 || limited) return
+    if (matches.length === 0 || limited || search.current !== undefined || writing.current) return
     const dirty = [...new Set(matches.map(row => row.path))].filter(path => isDirty(remoteFileUri(connection.id, path)))
     if (dirty.length > 0) {
       setStatus(`请先保存：${dirty.join('、')}`)
@@ -98,7 +118,8 @@ function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDis
       if (rows === undefined) byPath.set(match.path, [match])
       else rows.push(match)
     }
-    setBusy(true)
+    writing.current = true
+    setReplacing(true)
     setStatus('正在替换…')
     try {
       const result = await api<SearchReplaceResult>('ssh.search.replace', {
@@ -117,12 +138,13 @@ function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDis
       })
       setStatus([`已替换 ${result.changed.length} 个远程文件`, ...result.failures.map(failure => `${failure.path}：${failure.message}`)].join('\n'))
       onChanged(result.changed.map(path => remoteFileUri(connection.id, path)))
-      setMatches([])
+      setResponse(undefined)
     } catch (error) {
       if (sshDisconnected(error)) onDisconnected()
       else setStatus(errorText(error))
     } finally {
-      setBusy(false)
+      writing.current = false
+      setReplacing(false)
     }
   }
   const grouped = useMemo(() => {

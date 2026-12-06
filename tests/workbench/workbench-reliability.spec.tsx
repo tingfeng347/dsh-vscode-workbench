@@ -43,12 +43,12 @@ const state = vi.hoisted(() => {
       },
     },
   }
-  return { editor: undefined as EditorProps | undefined, models, monaco, diff: undefined as DiffProps | undefined }
+  return { editor: undefined as EditorProps | undefined, panes: new Map<string, EditorProps>(), models, monaco, diff: undefined as DiffProps | undefined }
 })
 // Monaco and the DSH conversation are external rendering integrations. Exercise
 // the workbench's real state and HTTP client with a controlled network boundary.
 vi.mock('../../src/client/editor/MonacoEditor.tsx', () => ({
-  MonacoEditor: (props: EditorProps) => { state.editor = props; return null },
+  MonacoEditor: (props: EditorProps) => { state.editor = props; state.panes.set(props.viewScope ?? '', props); return null },
   MonacoDiffEditor: (props: DiffProps) => { state.diff = props; return props.viewControls }, preloadMonaco: () => {}, retainEditorModels: () => {},
   isMacPlatform: () => false,
   loadMonaco: () => Promise.resolve(state.monaco),
@@ -120,7 +120,7 @@ async function setup(
   files: FileEntry[] | ((path: string) => FileEntry[]) = [],
   readFailure?: (path: string) => { code: string; message: string; status?: number } | undefined,
 ) {
-  disk = 'disk'; revision = 'r1'; completeSave = undefined; state.editor = undefined
+  disk = 'disk'; revision = 'r1'; completeSave = undefined; state.editor = undefined; state.panes.clear()
   projectSource = 'export const a = 1'; projectReads = 0; reviewChanges = changes
   localStorage.setItem('dvw:/tmp/audit', JSON.stringify(saved))
   vi.stubGlobal('WebSocket', FakeSocket)
@@ -1317,6 +1317,21 @@ it('keeps the explorer and unsaved document loaded when switching sessions in th
   expect(reloads).toHaveLength(0)
 })
 
+it('loads the target session draft before writing it and preserves the outgoing draft', async () => {
+  const service = await setup()
+  vi.useFakeTimers()
+  const targetKey = 'dvw:drafts:other-session:/tmp/audit'
+  localStorage.setItem(targetKey, JSON.stringify([{ path: 'a.txt', content: 'disk', draft: 'only in B', revision: 'r1' }]))
+  await act(async () => state.editor!.onChange('only in A'))
+  await act(async () => { root!.render(<Workbench service={service} sessionId="other-session" cwd="/tmp/audit"/>) })
+  expect(state.editor?.value).toBe('only in B')
+  await act(async () => { await vi.advanceTimersByTimeAsync(301) })
+  expect(JSON.parse(localStorage.getItem(targetKey) ?? '[]')).toMatchObject([{ draft: 'only in B' }])
+  expect(JSON.parse(localStorage.getItem('dvw:drafts:s:/tmp/audit') ?? '[]')).toMatchObject([{ draft: 'only in A' }])
+  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit"/>) })
+  expect(state.editor?.value).toBe('only in A')
+})
+
 it('preserves other session drafts across consecutive switches while a workspace is still loading', async () => {
   const service = await setup()
   vi.useFakeTimers()
@@ -1779,6 +1794,34 @@ it('keeps concurrent reads of the same file scoped to each pane', async () => {
   })
   expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/fs.read'))).toHaveLength(2)
   expect(document.body.textContent).not.toContain('正在加载文件')
+})
+
+it('opens the same dirty document in a second pane and shares edits and saves', async () => {
+  await setup(false, {
+    groups: [
+      { id: 'pane-1', paths: ['a.txt'], active: 'a.txt' },
+      { id: 'pane-2', paths: [] },
+    ],
+    layout: {
+      kind: 'split', id: 'split-1', direction: 'horizontal', ratio: 0.5,
+      first: { kind: 'leaf', group: 'pane-1' }, second: { kind: 'leaf', group: 'pane-2' },
+    },
+  }, [], [], undefined, [{ path: 'a.txt', name: 'a.txt', kind: 'file' }])
+  const left = () => state.panes.get('pane-1')!
+  const right = () => state.panes.get('pane-2')!
+  await act(async () => left().onChange('left draft'))
+  const second = document.querySelector('.dvw-pane[data-group="pane-2"]')!
+  await act(async () => second.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await act(async () => document.querySelector<HTMLElement>('[data-tree-path="a.txt"]')!.click())
+  expect(right().uri).toBe(left().uri)
+  expect(right().value).toBe('left draft')
+  await act(async () => right().onChange('shared draft'))
+  expect(left().value).toBe('shared draft')
+  await act(async () => right().onSave())
+  await act(async () => completeSave!())
+  expect(disk).toBe('shared draft')
+  expect(left().blame?.dirty).toBe(false)
+  expect(right().blame?.dirty).toBe(false)
 })
 
 it('reindexes retained TypeScript models after returning from hidden', async () => {

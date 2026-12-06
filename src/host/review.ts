@@ -190,43 +190,58 @@ function resultChanges(call: ToolCall, meta: unknown, seq: number, turn: number)
   }
 }
 
-/**
- * Return successful filesystem mutations at or after `from`.
- *
- * Calls are indexed from the whole log so a result that crosses the activation
- * watermark can still be associated with its call. An outside-workspace path
- * remains in this pure result and is filtered at the HTTP boundary.
- */
-export function reviewFeed(session: Session, from: number): ReviewFeed {
-  const calls = new Map<string, ToolCall>()
-  const changes: ReviewChange[] = []
-  let busy = false
-  let turn = 0
-  for (let index = 0; index < session.seq; index++) {
-    const event = session.eventAt(index as Parameters<Session['eventAt']>[0])
+interface ReviewIndex {
+  cursor: number
+  calls: Map<string, ToolCall>
+  changes: ReviewChange[]
+  byId: Map<string, ReviewChange>
+  busy: boolean
+  turn: number
+}
+
+const reviewIndexes = new WeakMap<Session, ReviewIndex>()
+
+function updateReviewIndex(session: Session): ReviewIndex {
+  let index = reviewIndexes.get(session)
+  if (index === undefined || index.cursor > session.seq) {
+    index = { cursor: 0, calls: new Map(), changes: [], byId: new Map(), busy: false, turn: 0 }
+    reviewIndexes.set(session, index)
+  }
+  for (; index.cursor < session.seq; index.cursor++) {
+    const event = session.eventAt(index.cursor as Parameters<Session['eventAt']>[0])
     if (event === undefined) continue
     if (event.type === 'turn/start') {
-      turn++
-      busy = true
+      index.turn++
+      index.busy = true
+    } else if (event.type === 'turn/end') {
+      index.busy = false
+    } else if (event.type === 'tool/call' && ['edit', 'write', 'str_replace_editor'].includes(event.data.name)) {
+      index.calls.set(event.data.callId, { name: event.data.name, arguments: event.data.arguments })
+    } else if (event.type === 'tool/result') {
+      const callId = event.data.message.toolCallId
+      const call = index.calls.get(callId)
+      index.calls.delete(callId)
+      if (call === undefined || event.data.message.isError === true) continue
+      for (const change of resultChanges(call, event.data.meta, event.seq, Math.max(1, index.turn))) {
+        index.changes.push(change)
+        index.byId.set(change.id, change)
+      }
     }
-    else if (event.type === 'turn/end') busy = false
-    if (event.type === 'tool/call') {
-      calls.set(event.data.callId, {
-        name: event.data.name,
-        arguments: event.data.arguments,
-      })
-      continue
-    }
-    if (
-      event.type !== 'tool/result'
-      || event.seq < from
-      || event.data.message.isError === true
-    ) continue
-    const call = calls.get(event.data.message.toolCallId)
-    if (call === undefined || !['edit', 'write', 'str_replace_editor'].includes(call.name)) continue
-    changes.push(...resultChanges(call, event.data.meta, event.seq, Math.max(1, turn)))
   }
-  return { cursor: session.seq, changes, busy }
+  return index
+}
+
+/** Return mutations at or after the cursor, including calls that started before it. */
+export function reviewFeed(session: Session, from: number): ReviewFeed {
+  const { cursor, busy, changes } = updateReviewIndex(session)
+  let low = 0
+  let high = changes.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (changes[middle]!.seq < from) low = middle + 1
+    else high = middle
+  }
+  return { cursor, busy, changes: changes.slice(low) }
 }
 
 function conflict(message: string): WorkbenchError {
@@ -333,42 +348,31 @@ async function selectChanges(
   cwd: string,
   path: string,
   ids: string[],
-): Promise<{
-  feed: ReviewFeed
-  path: string
-  ids: string[]
-  changes: ReviewChange[]
-  fileChanges: ReviewChange[]
-}> {
+): Promise<{ busy: boolean; path: string; ids: string[]; changes: ReviewChange[] }> {
   const selectedIds = uniqueIds(ids)
   const resolvedPath = await reviewPath(cwd, path)
-  const feed = reviewFeed(session, 0)
-  const byId = new Map(feed.changes.map(change => [change.id, change]))
-  const fileChanges: ReviewChange[] = []
-  for (const change of feed.changes) {
-    try {
-      if (await reviewPath(cwd, change.path) === resolvedPath) {
-        fileChanges.push({ ...change, path: resolvedPath })
-      }
-    } catch {
-      // Outside-workspace paths are filtered by the same boundary as review.feed.
-    }
-  }
+  const { busy, byId } = updateReviewIndex(session)
+  const resolvedPaths = new Map<string, string>()
   const changes: ReviewChange[] = []
   for (const id of selectedIds) {
     const change = byId.get(id)
     if (change === undefined) throw conflict(`审阅项 ${id} 已不存在`)
-    if (await reviewPath(cwd, change.path) !== resolvedPath) {
+    let changePath = resolvedPaths.get(change.path)
+    if (changePath === undefined) {
+      changePath = await reviewPath(cwd, change.path)
+      resolvedPaths.set(change.path, changePath)
+    }
+    if (changePath !== resolvedPath) {
       throw conflict(`审阅项 ${id} 不属于 ${resolvedPath}`)
     }
     changes.push({ ...change, path: resolvedPath })
   }
-  return { feed, path: resolvedPath, ids: selectedIds, changes, fileChanges }
+  return { busy, path: resolvedPath, ids: selectedIds, changes }
 }
 
 async function currentDocument(cwd: string, path: string) {
   try {
-    const document = await readDocument(cwd, path)
+    const document = await readDocument(cwd, path, true)
     if (document.binary || document.tooLarge) throw conflict('二进制文件或超过 5 MiB 的文件不支持自动撤销')
     return document
   } catch (error) {
@@ -447,8 +451,8 @@ function applyRejectChanges(
   return { content: next }
 }
 
-function assertIdle(feed: ReviewFeed): void {
-  if (feed.busy) throw new WorkbenchError('review-busy', 'AI 正在运行，结束后可撤销', 409)
+function assertIdle({ busy }: { busy: boolean }): void {
+  if (busy) throw new WorkbenchError('review-busy', 'AI 正在运行，结束后可撤销', 409)
 }
 
 async function deleteCreatedFile(
@@ -487,7 +491,7 @@ export async function rejectReview(
   revision: string,
 ): Promise<ReviewRejection> {
   const selected = await selectChanges(session, cwd, path, ids)
-  assertIdle(selected.feed)
+  assertIdle(selected)
   const document = await currentDocument(cwd, selected.path)
   if (document.revision !== revision) throw conflict('文件在查看后已变化，请重新检查审阅项')
 
@@ -500,14 +504,14 @@ export async function rejectReview(
     if (planned.content !== creation.after) {
       throw conflict('文件创建后包含无法归因的外部修改，不能整体拒绝')
     }
-    assertIdle(reviewFeed(session, 0))
+    assertIdle(updateReviewIndex(session))
     await deleteCreatedFile(cwd, selected.path, revision)
     return { path: selected.path, deleted: true, rejectedIds: selected.ids }
   }
 
   const planned = applyRejectChanges(document.content, selected.changes)
   if ('conflict' in planned) throw conflict(`审阅项 ${planned.id}: ${planned.conflict}`)
-  assertIdle(reviewFeed(session, 0))
+  assertIdle(updateReviewIndex(session))
   try {
     const saved = await saveDocument(cwd, selected.path, planned.content, revision)
     return { path: selected.path, deleted: false, rejectedIds: selected.ids, document: saved }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Session } from '@deepseek-ai/dsh-session'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readDocument } from '../../src/host/host.ts'
 import {
   inspectReview,
@@ -70,6 +70,24 @@ describe('AI review feed', () => {
     expect(reviewFeed(session(events), 3).changes).toEqual([])
     expect(reviewFeed(session([...events, { type: 'turn/start', data: {} }]), 0).busy).toBe(true)
     expect(reviewFeed(session([toolResult('missing')]), 0).changes).toEqual([])
+  })
+
+  it('only reads new events and pairs a result with a call from the previous poll', () => {
+    const events: unknown[] = [{ type: 'turn/start' }, toolCall('edit', 'edit', {})]
+    const active = session(events)
+    Object.defineProperty(active, 'seq', { get: () => events.length })
+    const readEvent = vi.spyOn(active, 'eventAt')
+    expect(reviewFeed(active, 2)).toEqual({ cursor: 2, busy: true, changes: [] })
+    expect(readEvent).toHaveBeenCalledTimes(2)
+    readEvent.mockClear()
+    expect(reviewFeed(active, 2).changes).toEqual([])
+    expect(readEvent).not.toHaveBeenCalled()
+
+    events.push(toolResult('edit', { diffs: [{ path: 'a.ts', oldText: 'a', newText: 'b' }] }), { type: 'turn/end' })
+    const feed = reviewFeed(active, 2)
+    expect(feed.busy).toBe(false)
+    expect(feed.changes).toMatchObject([{ path: 'a.ts', seq: 2, turn: 1 }])
+    expect(readEvent).toHaveBeenCalledTimes(2)
   })
 
   it('adapts trustworthy str_replace_editor create, replace, and insert arguments', () => {

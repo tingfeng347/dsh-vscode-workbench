@@ -127,6 +127,15 @@ it('shows the remote explorer heading and runs an explicit remote search', async
   })
   expect(document.querySelector('.dvw-ssh-result')?.textContent).toContain('4const remote = true')
 
+  const replace = document.querySelector<HTMLButtonElement>('[title="全部替换"]')!
+  expect(replace.disabled).toBe(false)
+  await act(async () => {
+    valueSetter?.call(input, 'different-search')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(replace.disabled).toBe(true)
+  expect(document.querySelector('.dvw-ssh-result')).toBeNull()
+
   await act(async () => files.click())
   expect(document.querySelector('.dvw-ssh-tree-section')).not.toBeNull()
   expect(search.getAttribute('aria-pressed')).toBe('false')

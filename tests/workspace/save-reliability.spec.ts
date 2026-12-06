@@ -49,3 +49,14 @@ it('rejects the second concurrent save with the same revision', async () => {
   const current = await readDocument(root, 'file.txt')
   await expect(saveDocument(root, 'file.txt', 'next', current.revision)).resolves.toMatchObject({ content: 'next' })
 })
+
+it('preserves non-UTF-8 bytes even if a legacy client supplies the current revision', async () => {
+  const root = await temp()
+  const path = join(root, 'legacy.txt')
+  const bytes = Buffer.from('d6d0cec4', 'hex')
+  await writeFile(path, bytes)
+  const legacy = await readDocument(root, 'legacy.txt')
+  await expect(readDocument(root, 'legacy.txt', true)).rejects.toMatchObject({ code: 'encoding' })
+  await expect(saveDocument(root, 'legacy.txt', legacy.content + 'ok', legacy.revision)).rejects.toMatchObject({ code: 'encoding' })
+  expect(await readFile(path)).toEqual(bytes)
+})

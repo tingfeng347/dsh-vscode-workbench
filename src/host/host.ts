@@ -130,8 +130,10 @@ export async function readDocument(cwd: string, path: string, requireUtf8 = fals
     const head = Buffer.alloc(Math.min(info.size, tooLarge ? 4096 : TEXT_LIMIT))
     const { bytesRead } = await handle.read(head, 0, head.length, 0)
     const bytes = head.subarray(0, bytesRead)
-    if (requireUtf8 && !tooLarge && !isUtf8(bytes)) throw new WorkbenchError('encoding', '文件不是 UTF-8 编码，无法替换')
     const binary = bytes.includes(0)
+    if (requireUtf8 && !tooLarge && !binary && !isUtf8(bytes)) {
+      throw new WorkbenchError('encoding', '文件不是 UTF-8 编码，无法编辑或替换', 409)
+    }
     return {
       path: relativePath(root, absolute), content: binary || tooLarge ? '' : bytes.toString('utf8'),
       revision: revision(bytes, info.mtimeMs), size: info.size, binary, tooLarge,
@@ -162,7 +164,9 @@ export async function saveDocument(cwd: string, path: string, content: string, e
   try {
     const checkRevision = async () => {
       const checked = await workspacePath(cwd, path)
-      if (await realpath(checked.absolute) !== absolute || (await readDocument(cwd, path)).revision !== expected) {
+      const document = await readDocument(cwd, path, true)
+      if (document.binary || document.tooLarge) throw new WorkbenchError('not-editable', '只能保存 5 MiB 以内的 UTF-8 文本文件', 409)
+      if (await realpath(checked.absolute) !== absolute || document.revision !== expected) {
         throw new WorkbenchError('revision-conflict', 'file changed on disk; reload before saving', 409)
       }
     }

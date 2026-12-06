@@ -236,7 +236,7 @@ async function dispatch(ctx: HostContext, method: string, body: Record<string, u
       const path = stringField(body, 'path')
       const remote = remoteFileRef(path)
       if (remote !== undefined) return { ...await sshReadDocument(sessionId, remote.sessionIdConnection, remote.remotePath, signal), path }
-      return readDocument(cwd, path)
+      return readDocument(cwd, path, true)
     }
     case 'fs.save': {
       const path = stringField(body, 'path')

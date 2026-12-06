@@ -465,10 +465,16 @@ function modelUri(monaco: Monaco, uri: string): import('monaco-editor').Uri {
   return monaco.Uri.parse(uri.startsWith('file:') ? uri : projectModelPath('', uri))
 }
 
-/** Scroll and cursor positions per document, kept while its tab stays open. */
-const viewStates = new Map<string, import('monaco-editor').editor.ICodeEditorViewState>()
-/** The search hit last revealed per document, so only a new hit overrides the saved position. */
-const revealedHits = new Map<string, string>()
+/** Keep independent view state for each pane displaying the same document model. */
+type EditorView = { state?: import('monaco-editor').editor.ICodeEditorViewState; revealedHit?: string }
+const editorViews = new Map<string, Map<string, EditorView>>()
+function editorView(uri: string, scope = ''): EditorView {
+  let views = editorViews.get(uri)
+  if (views === undefined) { views = new Map(); editorViews.set(uri, views) }
+  let view = views.get(scope)
+  if (view === undefined) { view = {}; views.set(scope, view) }
+  return view
+}
 const hitKey = (props: { line?: number; endLine?: number; column?: number; highlight?: string }) => props.line === undefined ? '' : `${props.line}:${props.endLine ?? props.line}:${props.column ?? 1}:${props.highlight ?? ''}`
 
 /** Dispose the models of closed tabs so Monaco stops tracking their text. */
@@ -481,8 +487,8 @@ export function retainEditorModels(uris: string[]): void {
     if (model.uri.scheme !== 'file' || keep.has(key) || model.isAttachedToEditor()) continue
     // Closing a tab returns its file to the language-service index instead of dropping it.
     if (isLspPreviewModel(model)) continue
-    if (isIndexedModel(key)) { viewStates.delete(key); revealedHits.delete(key); continue }
-    viewStates.delete(key); revealedHits.delete(key); model.dispose()
+    if (isIndexedModel(key)) { editorViews.delete(key); continue }
+    editorViews.delete(key); model.dispose()
   }
 }
 
@@ -600,7 +606,7 @@ export interface MonacoReviewProps {
   onAsk?(change: EditorReviewChange): void
 }
 
-export function MonacoEditor(props: { uri: string; value: string; readOnly?: boolean; theme: MonacoColorScheme; line?: number; endLine?: number; column?: number; fontSize?: number; minimap?: boolean; highlight?: string; focusOnReveal?: boolean; review?: MonacoReviewProps; blame?: { sessionId: string; path: string; revision: string; dirty: boolean }; breakpoints?: number[]; pausedLine?: number; onToggleBreakpoint?(line: number): void; aiCompletion?: InlineCompletionSettings; onCompletionError?(message: string): void; onChange(value: string): void; onSave(): void; onAddToDsh?(selection?: EditorSelection): void }) {
+export function MonacoEditor(props: { uri: string; value: string; viewScope?: string; readOnly?: boolean; theme: MonacoColorScheme; line?: number; endLine?: number; column?: number; fontSize?: number; minimap?: boolean; highlight?: string; focusOnReveal?: boolean; review?: MonacoReviewProps; blame?: { sessionId: string; path: string; revision: string; dirty: boolean }; breakpoints?: number[]; pausedLine?: number; onToggleBreakpoint?(line: number): void; aiCompletion?: InlineCompletionSettings; onCompletionError?(message: string): void; onChange(value: string): void; onSave(): void; onAddToDsh?(selection?: EditorSelection): void }) {
   const inlineCompletion = useRef<{ dispose(): void }>()
   const root = useRef<HTMLDivElement>(null)
   const editor = useRef<import('monaco-editor').editor.IStandaloneCodeEditor>()
@@ -620,7 +626,7 @@ export function MonacoEditor(props: { uri: string; value: string; readOnly?: boo
     const model = instance.getModel()
     decorations.current?.clear(); decorations.current = undefined
     if (model === null) return
-    revealedHits.set(model.uri.toString(), hitKey(latest.current))
+    editorView(model.uri.toString(), latest.current.viewScope).revealedHit = hitKey(latest.current)
     if (target === undefined) return
     const firstLine = Math.max(1, Math.min(Math.round(target), model.getLineCount()))
     const lastLine = endLine === undefined
@@ -791,13 +797,14 @@ export function MonacoEditor(props: { uri: string; value: string; readOnly?: boo
     const previous = instance.getModel()
     if (previous?.uri.toString() === next.toString()) return
     const state = instance.saveViewState()
-    if (previous !== null && state !== null) viewStates.set(previous.uri.toString(), state)
+    if (previous !== null && state !== null) editorView(previous.uri.toString(), latest.current.viewScope).state = state
     const model = monaco.editor.getModel(next) ?? monaco.editor.createModel(value, editorLanguageForPath(next.path ?? uri), next)
     if (model.getValue() !== value) model.setValue(value)
     instance.setModel(model)
-    const saved = viewStates.get(next.toString())
+    const view = editorView(next.toString(), latest.current.viewScope)
+    const saved = view.state
     if (saved !== undefined) instance.restoreViewState(saved)
-    if (saved === undefined || revealedHits.get(next.toString()) !== hitKey(latest.current)) reveal(monaco, instance)
+    if (saved === undefined || view.revealedHit !== hitKey(latest.current)) reveal(monaco, instance)
     else { decorations.current?.clear(); decorations.current = undefined }
     paintReview(monaco, instance)
   }
@@ -847,7 +854,7 @@ export function MonacoEditor(props: { uri: string; value: string; readOnly?: boo
           sessionId:blame.sessionId,source:{kind:'document',path:blame.path,revision:blame.revision},
         }
       })
-      instance.onDidChangeModelContent(() => { if (!latest.current.readOnly) latest.current.onChange(instance.getValue()) })
+      instance.onDidChangeModelContent(event => { if (!event?.isFlush && !latest.current.readOnly) latest.current.onChange(instance.getValue()) })
       instance.onMouseDown(event => {
         const id = reviewLineIds.current.get(event.target.position?.lineNumber ?? 0)
         if (id !== undefined) latest.current.review?.onFocus(id)
@@ -899,7 +906,7 @@ export function MonacoEditor(props: { uri: string; value: string; readOnly?: boo
       lineBlame.current?.reset(); lineBlame.current = undefined
       const instance = editor.current
       const model = instance?.getModel(); const state = instance?.saveViewState()
-      if (model && state) viewStates.set(model.uri.toString(), state)
+      if (model && state) editorView(model.uri.toString(), latest.current.viewScope).state = state
       reviewDecorations.current?.clear(); reviewDecorations.current = undefined
       for (const widget of reviewWidgets.current) instance?.removeContentWidget(widget)
       reviewWidgets.current = []
@@ -941,7 +948,7 @@ export function MonacoEditor(props: { uri: string; value: string; readOnly?: boo
   useEffect(() => {
     const instance = editor.current; const monaco = window.monaco; const model = instance?.getModel()
     if (instance === undefined || monaco === undefined || model === null || model === undefined) return
-    if (revealedHits.get(model.uri.toString()) !== hitKey(props)) reveal(monaco, instance)
+    if (editorView(model.uri.toString(), props.viewScope).revealedHit !== hitKey(props)) reveal(monaco, instance)
   }, [props.uri, props.line, props.endLine, props.column, props.highlight])
   return error === undefined ? <div ref={root} style={{ position: 'absolute', inset: 0 }} /> : <div className="dvw-error">{error}</div>
 }

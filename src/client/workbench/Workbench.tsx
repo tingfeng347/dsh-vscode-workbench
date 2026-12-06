@@ -61,7 +61,24 @@ import type { InlineCompletionMode } from '../../shared/inline-completion.ts'
 import type { InlineCompletionSettings } from '../editor/inlineCompletion.ts'
 import { outermostTreeEntries, remapTreeSelectionPaths, selectAllTreePaths, selectTreePath, type TreeSelection } from '../workspace/treeSelection.ts'
 
-interface Tab extends FileDocument { referenceUri?: string; instance?: symbol; dirty: boolean; draft: string; loaded?: boolean; loadError?: string; line?: number; endLine?: number; column?: number; highlight?: string; focusOnReveal?: boolean; external?: boolean; preview?: boolean; title?: string; diff?: GitDiff; diffSourcePath?:string; imageUrl?:string; documentPreview?:DocumentPreviewKind; documentUrl?:string }
+interface Tab extends FileDocument { referenceUri?: string; instance?: symbol; dirty: boolean; draft: string; draftSession?: string; loaded?: boolean; loadError?: string; line?: number; endLine?: number; column?: number; highlight?: string; focusOnReveal?: boolean; external?: boolean; preview?: boolean; title?: string; diff?: GitDiff; diffSourcePath?:string; imageUrl?:string; documentPreview?:DocumentPreviewKind; documentUrl?:string }
+function readWorkspaceDrafts(sessionId: string, cwd: string): Map<string, Tab> {
+  const drafts = new Map<string, Tab>()
+  const saved: unknown = JSON.parse(localStorage.getItem(`dvw:drafts:${sessionId}:${cwd}`) ?? '[]')
+  if (!Array.isArray(saved)) return drafts
+  for (const row of saved) {
+    if (!row || typeof row.path !== 'string' || typeof row.content !== 'string' || typeof row.draft !== 'string' ||
+        typeof row.revision !== 'string' || row.path.startsWith('diff:') || row.draft === row.content) continue
+    drafts.set(row.path, { ...unloadedTab(row.path), content: row.content, draft: row.draft, revision: row.revision, dirty: true, loaded: true, draftSession: sessionId })
+  }
+  return drafts
+}
+function writeWorkspaceDrafts(sessionId: string, cwd: string, drafts: Map<string, Tab>) {
+  localStorage.setItem(`dvw:drafts:${sessionId}:${cwd}`, JSON.stringify(
+    [...drafts.values()].map(({ path, content, draft, revision }) => ({ path, content, draft, revision })),
+  ))
+}
+
 type GitDiffMode = 'inline' | 'split'
 const GIT_DIFF_MODE_KEY = 'dvw:git-diff-mode'
 export type MarkdownDefaultView = 'preview' | 'source'
@@ -1734,13 +1751,56 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const openForWorkspace=(path:string,line?:number,column?:number,highlight?:string,focusOnReveal=true,endLine?:number)=>{
     // HTML is a page, not source: hand it to the configured browser so its assets resolve.
     if(line===undefined&&!path.startsWith('diff:')&&/\.html?$/i.test(path)){void openSiteFile(path);return}
-    const existing=tabsRef.current.find(tab=>tab.path===path);if(existing)setTabs(rows=>rows.map(tab=>tab.path===path?{...tab,line,endLine,column,highlight,focusOnReveal,preview:line!==undefined?false:tab.preview}:tab));else setTabs(rows=>[...rows,{...unloadedTab(path),line,endLine,column,highlight,focusOnReveal,...(line!==undefined?{preview:false}:{})}]);leaveDshPanel();setActive(path)}
+    const target = focusedRef.current
+    const reveal = { line, endLine, column, highlight, focusOnReveal }
+    setGroups(current => {
+      const document = current.flatMap(group => group.tabs).find(tab => tab.path === path && tab.loaded)
+      return current.map(group => {
+        if (group.id !== target) return group
+        const existing = group.tabs.find(tab => tab.path === path)
+        if (existing !== undefined) {
+          return { ...group, tabs: group.tabs.map(tab => tab === existing
+            ? { ...tab, ...reveal, preview: line === undefined ? tab.preview : false }
+            : tab) }
+        }
+        const tab = { ...(document ?? unloadedTab(path)), instance: Symbol(path), ...reveal }
+        return { ...group, tabs: [...group.tabs, { ...tab, preview: line === undefined ? tab.preview : false }] }
+      })
+    })
+    leaveDshPanel()
+    setActiveIn(target, path)
+  }
+  const groupsBeforeDraftRestore = useRef<EditorGroup[]>()
+
   useEffect(() => {
     // The pending write still owns the outgoing session/workspace and must run before reset.
     persistWorkspace.current?.()
     if (sessionId === undefined) return
     // Switching sessions inside one workspace must keep the explorer, tabs and layout as they are.
-    if (loadedWorkspace.current !== undefined && loadedWorkspace.current.cwd === cwd) return
+    if (loadedWorkspace.current !== undefined && loadedWorkspace.current.cwd === cwd) {
+      workspaceRequests.current.begin()
+      loadingTabs.current.clear()
+      try {
+        const drafts = readWorkspaceDrafts(sessionId, cwd)
+        if (drafts.size === 0) return
+        groupsBeforeDraftRestore.current = groupsRef.current
+        setGroups(current => {
+          const opened = new Set(current.flatMap(group => group.tabs.map(tab => tab.path)))
+          const missing = [...drafts.values()].filter(tab => !opened.has(tab.path))
+          const target = focusedRef.current
+          return current.map(group => {
+            const restored = group.tabs.map(tab => {
+              const draft = drafts.get(tab.path)
+              if (draft === undefined) return tab
+              return { ...tab, ...draft, instance: tab.instance, preview: tab.preview, external: tab.loaded && tab.revision !== draft.revision }
+            })
+            const tabs = group.id === target ? [...restored, ...missing] : restored
+            return { ...group, tabs, active: group.active ?? tabs[0]?.path }
+          })
+        })
+      } catch { setError('无法读取会话草稿。') }
+      return
+    }
     loadedWorkspace.current = undefined
     const epoch = workspaceRequests.current.begin()
     const cleared = resetWorkspaceDocuments<Tab>()
@@ -1763,14 +1823,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
             restored = restoreTabPaths(parsed.paths ?? []); selected = parsed.active
             const savedLayout = (parsed as { layout?: unknown }).layout
             const savedGroups = (parsed as { groups?: Array<{ id?: string; paths?: string[]; active?: string }> }).groups
-            const drafts: unknown = JSON.parse(localStorage.getItem(`dvw:drafts:${sessionId}:${value.cwd}`) ?? '[]')
-            const draftTabs: Tab[] = []
-            if (Array.isArray(drafts)) for (const draft of drafts) {
-              if (!draft || typeof draft.path !== 'string' || typeof draft.content !== 'string' || typeof draft.draft !== 'string' || typeof draft.revision !== 'string' || draft.path.startsWith('diff:')) continue
-              const tab = { ...unloadedTab(draft.path), content: draft.content, draft: draft.draft, revision: draft.revision, dirty: draft.draft !== draft.content, loaded: true }
-              draftTabs.push(tab as Tab)
-            }
-            const withDrafts = (rows: Tab[]): Tab[] => rows.map(row => draftTabs.find(tab => tab.path === row.path) ?? row)
+            const drafts = readWorkspaceDrafts(sessionId, value.cwd)
+            const withDrafts = (rows: Tab[]): Tab[] => rows.map(row => drafts.get(row.path) ?? row)
             if (Array.isArray(savedGroups) && savedGroups.length > 0) {
               // A saved pane layout owns both the tabs and the actives; the flat `paths`/`active`
               // above are only the legacy single-pane shape and must not overwrite the first pane.
@@ -1781,9 +1835,13 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
               }))
               focusedRef.current = rebuilt[0]!.id; setFocusedId(rebuilt[0]!.id)
               setLayout(normalizeLayout(savedLayout, rebuilt.map(row => row.id), rebuilt[0]!.id))
+              const opened = new Set(rebuilt.flatMap(group => group.tabs.map(tab => tab.path)))
+              const first = rebuilt[0]!
+              first.tabs.push(...[...drafts.values()].filter(tab => !opened.has(tab.path)))
+              first.active ??= first.tabs[0]?.path
               setGroups(rebuilt)
             } else {
-              for (const tab of draftTabs) restored = [...restored.filter(row => row.path !== tab.path), tab]
+              for (const tab of drafts.values()) restored = [...restored.filter(row => row.path !== tab.path), tab]
               setTabs(restored)
               setActive(restored.some(tab => tab.path === selected) ? selected : restored.at(-1)?.path)
             }
@@ -1804,6 +1862,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   useEffect(() => {
     // A switch renders once with the old workspace; never persist it under the incoming session.
     if (!workspace || workspace !== loadedWorkspace.current || sessionId === undefined) return
+    if (groupsBeforeDraftRestore.current === groups) return
+    groupsBeforeDraftRestore.current = undefined
     const persist = () => {
       persistWorkspace.current = undefined
       try {
@@ -1817,10 +1877,9 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
           view: snapshot.view, paths: savedActive?.paths ?? [], active: savedActive?.active,
           panelHeight, sideWidth, layout, groups: savedGroups,
         }))
-        const drafts = new Map(groups.flatMap(group => group.tabs).filter(tab => tab.dirty).map(tab => [tab.path, tab]))
-        localStorage.setItem(`dvw:drafts:${sessionId}:${workspace.cwd}`, JSON.stringify(
-          [...drafts.values()].map(({ path, content, draft, revision }) => ({ path, content, draft, revision })),
-        ))
+        // A carried draft remains visible until edited, while its saved copy stays with its owner.
+        const drafts = new Map(groups.flatMap(group => group.tabs).filter(tab => tab.dirty && tab.draftSession === sessionId).map(tab => [tab.path, tab]))
+        writeWorkspaceDrafts(sessionId, workspace.cwd, drafts)
       } catch { setError('无法保存工作区草稿，请在离开页面前保存文件。') }
     }
     persistWorkspace.current = persist
@@ -2129,11 +2188,11 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
           const next=current.map(group=>({...group,tabs:group.tabs.map(tab=>{
             if(tab.path!==doc.path)return tab
             found=true
-            return {...tab,draft,dirty:draft!==tab.content}
+            return {...tab,draft,dirty:draft!==tab.content,draftSession:lspScope.current.sessionId}
           })}))
           if(found||draft===doc.content)return next
           return next.map(group=>group.id===focusedRef.current
-            ? {...group,tabs:[...group.tabs,{...doc,instance:Symbol(doc.path),draft,dirty:true,loaded:true}]}
+            ? {...group,tabs:[...group.tabs,{...doc,instance:Symbol(doc.path),draft,dirty:true,loaded:true,draftSession:lspScope.current.sessionId}]}
             : group)
         }),
         uri=>groupsRef.current.some(group=>group.tabs.some(tab=>tab.referenceUri===uri||workspacePathFromModel(workspaceRoot,uri)===tab.path)),
@@ -2290,20 +2349,55 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const save = async (tab: Tab) => {
     if (sessionId === undefined || tab.referenceUri!==undefined || !tab.dirty || savingTabs.current.has(tab.path)) return
     const epoch = workspaceRequests.current.current()
-    const groupId = focusedRef.current
     savingTabs.current.add(tab.path)
     cancelTabLoads(tab.path)
     try {
       const doc = await api<FileDocument>('fs.save', { sessionId, path: tab.path, content: tab.draft, revision: tab.revision })
+      if (workspace !== undefined && tab.draftSession !== undefined && tab.draftSession !== sessionId) {
+        try {
+          const owner = tab.draftSession
+          const drafts = readWorkspaceDrafts(owner, workspace.cwd)
+          const saved = drafts.get(tab.path)
+          if (saved?.draft === tab.draft && saved.revision === tab.revision) {
+            drafts.delete(tab.path)
+            writeWorkspaceDrafts(owner, workspace.cwd, drafts)
+          }
+        } catch { /* The file is already saved. Its recovery copy can still be opened. */ }
+      }
       if (!workspaceRequests.current.isCurrent(epoch)) return
       cancelTabLoads(tab.path)
       if(workspaceRoot!==undefined&&window.monaco!==undefined&&!isRemoteFileUri(tab.path)){
         const uri=window.monaco.Uri.parse(projectModelPath(workspaceRoot,tab.path)).toString()
         lspManager.current?.saved(uri,doc.content)
       }
-      setTabsIn(groupId, rows => rows.map(row => row.path === tab.path && row.instance === tab.instance ? { ...row, ...doc, draft: row.draft, dirty: row.draft !== doc.content, external: false } : row))
+      setGroups(current => {
+        if (!current.some(group => group.tabs.some(row => row.path === tab.path && row.instance === tab.instance))) return current
+        return current.map(group => ({
+          ...group,
+          tabs: group.tabs.map(row => row.path === tab.path
+            ? { ...row, ...doc, path: row.path, draft: row.draft, dirty: row.draft !== doc.content, external: false }
+            : row),
+        }))
+      })
     } catch (error) { if (workspaceRequests.current.isCurrent(epoch)) setError(String(error)) }
     finally { savingTabs.current.delete(tab.path) }
+  }
+  const updateDraft = (path: string, draft: string) => {
+    setGroups(current => {
+      const source = current.flatMap(group => group.tabs).find(tab => tab.path === path && tab.loaded)
+      if (source === undefined) return current
+      return current.map(group => {
+        const tab = group.tabs.find(row => row.path === path)
+        if (tab === undefined || tab.draft === draft && tab.loaded) return group
+        return {
+          ...group,
+          tabs: group.tabs.map(row => row === tab ? {
+            ...row, content: source.content, revision: source.revision, size: source.size, loaded: true,
+            loadError: undefined, draft, dirty: draft !== source.content, draftSession: sessionId,
+          } : row),
+        }
+      })
+    })
   }
   const close=(tab:Tab)=>closeInGroup(focusedRef.current,tab)
   const closeAll=()=>{const dirty=tabs.filter(tab=>tab.dirty);if(dirty.length>0&&!confirm(`有 ${dirty.length} 个文件包含未保存更改，确定全部关闭？`))return;loadingTabs.current.clear();setTabs([]);setActive(undefined);if(dockedConversation?.group===focusedRef.current)returnConversation();setError(undefined);setTabMenu(undefined)}
@@ -2587,7 +2681,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     const inlineReviewChanges=activeReviewChanges.filter(change=>!change.created||activeReviewChanges.length===1)
     const rejectReview=(ids:string[])=>{if(activeTab!==undefined)void rejectReviewIn(group.id,activeTab,ids)}
     const selectHeading = (index: number) => { if (activeTab === undefined) return; setTabs(rows => rows.map(tab => tab.path === activeTab.path ? { ...tab, preview: true } : tab)); window.setTimeout(() => window.dispatchEvent(new CustomEvent('dvw-markdown-heading', { detail: index })), 50) }
-    return <><div className="dvw-tabs" data-empty={(tabs.length===0&&conversation===undefined&&dshPanelId===undefined)||undefined}><div className="dvw-tab-list" ref={focused?tabListRef:undefined}>{focused&&dshPanelId!==undefined&&<button className="dvw-tab" data-active={dshTabActive} data-dvw-dsh-tab="" title={`${dshPanelLabel(dshPanelId)}（DSH 官方页面）`} onClick={()=>setDshTabActive(true)}><span className="dvw-dsh-tab-mark"/><span className="dvw-tab-name">{dshPanelLabel(dshPanelId)}</span><span className="dvw-tab-close" onClick={event=>{event.stopPropagation();closeDshPanel()}}><Icon name="close"/></span></button>}{tabs.flatMap((tab,index)=>{const count=reviewEnabled?(reviewByPath.get(tab.path)?.length??0):0;const conflict=reviewEnabled&&(reviewByPath.get(tab.path)??[]).some(change=>reviewSnapshot.conflicts[change.id]!==undefined);return [index===conversationIndex?conversationButton:null,<button className="dvw-tab" data-active={tab.path===active&&!dshTabActive} data-review-conflict={conflict||undefined} key={tab.path} data-tab-path={tab.path} draggable onDragStart={event=>startTabDrag(event,group.id,tab)} onDragEnd={endTabDrag} title={conflict?`${tab.diffSourcePath??tab.path} · AI 改动与当前文件状态冲突`:tab.diffSourcePath??tab.path} onClick={()=>{setDshTabActive(false);setActive(tab.path)}} onAuxClick={event=>{if(event.button===1){event.preventDefault();close(tab)}}} onMouseDown={event=>{if(event.button===1)event.preventDefault()}} onContextMenu={event=>{event.preventDefault();setDshTabActive(false);setActive(tab.path);setTabMenu({x:event.clientX,y:event.clientY,path:tab.path})}}><FileIcon name={tabLabel(tab)} className="dvw-tab-icon"/><span className="dvw-tab-name">{tab.dirty?'● ':''}{tabLabel(tab)}</span>{count>0&&<span className="dvw-tab-review" data-conflict={conflict||undefined} title={`${count} 处 AI 改动待审阅`}>{count}</span>}<span className="dvw-tab-close" onClick={event=>{event.stopPropagation();close(tab)}}><Icon name="close"/></span></button>]})}{conversationIndex===tabs.length&&conversationButton}</div></div><div className="dvw-editor" data-dvw-focused-editor={focused||undefined} data-review={hasActiveReview||undefined} data-outline={markdownPreview&&outlineVisible&&headings.length>0} onKeyDownCapture={event=>{if(!hasActiveReview||activeTab===undefined||!(event.target instanceof Element)||event.target.closest('.monaco-editor')===null)return;const command=event.ctrlKey||event.metaKey;if(command&&!event.altKey&&!event.shiftKey&&event.key==='Enter'){event.preventDefault();event.stopPropagation();keepReview(activeReviewChanges.map(change=>change.id));return}if(command&&!event.altKey&&!event.shiftKey&&event.key==='Backspace'){event.preventDefault();event.stopPropagation();rejectReview(activeReviewChanges.map(change=>change.id));return}const singleModifier=navigator.userAgent.includes('Mac')?event.ctrlKey&&!event.metaKey&&!event.altKey:event.altKey&&!command;if(singleModifier&&!event.shiftKey&&(event.code==='KeyY'||event.code==='KeyN')){const change=inlineReviewChanges.find(item=>item.id===reviewActiveId)??inlineReviewChanges[0];if(change===undefined)return;event.preventDefault();event.stopPropagation();if(event.code==='KeyY')keepReview([change.id]);else rejectReview([change.id])}}}>{error&&<div className="dvw-error"><button className="dvw-icon" onClick={()=>setError(undefined)}><Icon name="close"/></button>{error}</div>}{markdownPreview&&outlineVisible&&headings.length>0&&<MarkdownOutline headings={headings} onClose={()=>setOutlineVisible(false)} onHeading={selectHeading}/>} {markdown&&activeTab&&<div className="dvw-editor-toolbar"><button className="dvw-icon dvw-outline-toggle" data-active={outlineVisible} title={outlineVisible?'关闭 Markdown 大纲':'显示 Markdown 大纲'} onClick={()=>setOutlineVisible(value=>!value)}><Icon name="list-tree"/></button><button className="dvw-mode-button" data-active={!activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:false}:tab))}><Icon name="code"/> 源码</button><button className="dvw-mode-button" data-active={activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:true}:tab))}><Icon name="preview"/> 预览</button></div>}{activeTab?.diff&&!showTextDiff&&<div className="dvw-editor-toolbar dvw-diff-toolbar">{diffControls}</div>}<div className="dvw-editor-body" data-toolbar={markdown||activeTab?.diff!==undefined} style={{top:(markdown&&!activeTab?.preview?35:0)+(activeTab?.diff&&!showTextDiff?35:0)}}>{conversation?.active?<div data-dvw-conversation-editor=""/>:activeTab===undefined?<div className="dvw-empty"><div><strong>DSH Workbench</strong><br/>从资源管理器或搜索结果打开文件<div className="dvw-start-tools"><button onClick={()=>{if(snapshot.bottomPanel!=='terminal')service.toggleBottomPanel('terminal');queueMicrotask(()=>service.runCommand('terminal.new'))}} disabled={!terminalAvailable}><Icon name="terminal"/>新建终端</button><button onClick={openSwitcher}><Icon name="folder-opened"/>打开工作区</button>{groups.length>1&&group.tabs.length===0&&conversation===undefined&&<button title="关闭当前空白编辑组" onClick={()=>closeEmptyGroup(group.id)}><Icon name="close"/>关闭</button>}</div></div></div>:activeTab.diff?diffMarkdown&&activeTab.preview?<MarkdownPreview source={activeTab.diff.modified} sessionId={sessionId} path={activeTab.diffSourcePath??''}/>:<MonacoDiffEditor uri={`${workspace?.cwd??''}/${activeTab.path}`} original={activeTab.diff.original} modified={activeTab.diff.modified} mode={diffMode} style={gitDiffStyle} viewControls={diffControls} versions={diffVersions} sourcePath={activeTab.diffSourcePath} blame={activeTab.diff.blame} blameSessionId={gitLineBlame?sessionId:undefined} reviewActions={gitReviewPath===undefined?undefined:{onAsk:range=>askFileToDsh(gitReviewPath,range)}} theme={colorScheme} fontSize={fontSize}/>:activeTab.imageUrl?<ImagePreview key={activeTab.path} src={activeTab.imageUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.documentPreview&&activeTab.documentUrl?<DocumentPreview key={activeTab.path} kind={activeTab.documentPreview} src={activeTab.documentUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.loaded===false?<div className="dvw-message">{activeTab.loadError===undefined?'正在加载文件…':<>{activeTab.loadError} <button type="button" onClick={()=>{setTabsIn(group.id,rows=>rows.map(row=>row.path===activeTab.path?{...row,loadError:undefined}:row));loadTab(activeTab.path,group.id)}}>重试读取文件</button></>}</div>:markdown&&activeTab.preview?<MarkdownPreview source={activeTab.draft} sessionId={sessionId} path={activeTab.path}/>:activeTab.binary||activeTab.tooLarge?<div className="dvw-message">{activeTab.binary?'二进制文件无法在文本编辑器或差异视图中打开':`文件超过 5 MiB：${activeTab.path}`}{activeTab.binary&&activeTab.diffSourcePath!==undefined&&!activeTab.path.startsWith('diff:commit:')&&<button onClick={()=>void openPath(activeTab.diffSourcePath!)}>打开文件</button>}</div>:<MonacoEditor uri={activeTab.referenceUri??editorModelUri(workspace?.cwd??'',activeTab.path)} readOnly={activeTab.referenceUri!==undefined} aiCompletion={focused&&!showingDshPanel&&!switcherOpen&&!isRemoteFileUri(activeTab.path)?inlineCompletion:undefined} onCompletionError={setError} breakpoints={(debugState.breakpoints[activeTab.path]??[]).map(row=>row.line)} pausedLine={debugState.frames.find(frame=>{if(frame.path===undefined)return false;const norm=(v:string)=>v.replace(/\\/g,'/');return norm(frame.path).endsWith(norm(activeTab.path))})?.line} onToggleBreakpoint={line=>{if(sessionId!==undefined&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path))debugController.toggleBreakpoint(sessionId,activeTab.path,line)}} onAddToDsh={activeTab.referenceUri===undefined?selection=>addReferenceToDsh(activeTab.path,{selection}):undefined} value={activeTab.draft} theme={colorScheme} fontSize={fontSize} minimap={minimap} line={activeTab.line} endLine={activeTab.endLine} column={activeTab.column} highlight={activeTab.highlight} focusOnReveal={activeTab.focusOnReveal} blame={gitLineBlame&&sessionId&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path)?{sessionId,path:activeTab.path,revision:activeTab.revision,dirty:activeTab.dirty}:undefined} review={reviewEnabled&&inlineReviewChanges.length>0?{changes:inlineReviewChanges.map(change=>({...change,...(reviewSnapshot.conflicts[change.id]===undefined?{}:{conflict:reviewSnapshot.conflicts[change.id]})})),activeId:reviewActiveId,busy:reviewSnapshot.busy||reviewSnapshot.working,rejectDisabled:reviewSnapshot.busy||reviewSnapshot.working||activeTab.dirty,onFocus:setReviewActiveId,onKeep:changeId=>keepReview([changeId]),onReject:changeId=>rejectReview([changeId]),onAsk:change=>askFileToDsh(activeTab.path,locateReviewChange(activeTab.draft,change))}:undefined} onChange={draft=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,draft,dirty:draft!==tab.content}:tab))} onSave={()=>void save(activeTab)}/>}</div></div></>
+    return <><div className="dvw-tabs" data-empty={(tabs.length===0&&conversation===undefined&&dshPanelId===undefined)||undefined}><div className="dvw-tab-list" ref={focused?tabListRef:undefined}>{focused&&dshPanelId!==undefined&&<button className="dvw-tab" data-active={dshTabActive} data-dvw-dsh-tab="" title={`${dshPanelLabel(dshPanelId)}（DSH 官方页面）`} onClick={()=>setDshTabActive(true)}><span className="dvw-dsh-tab-mark"/><span className="dvw-tab-name">{dshPanelLabel(dshPanelId)}</span><span className="dvw-tab-close" onClick={event=>{event.stopPropagation();closeDshPanel()}}><Icon name="close"/></span></button>}{tabs.flatMap((tab,index)=>{const count=reviewEnabled?(reviewByPath.get(tab.path)?.length??0):0;const conflict=reviewEnabled&&(reviewByPath.get(tab.path)??[]).some(change=>reviewSnapshot.conflicts[change.id]!==undefined);return [index===conversationIndex?conversationButton:null,<button className="dvw-tab" data-active={tab.path===active&&!dshTabActive} data-review-conflict={conflict||undefined} key={tab.path} data-tab-path={tab.path} draggable onDragStart={event=>startTabDrag(event,group.id,tab)} onDragEnd={endTabDrag} title={conflict?`${tab.diffSourcePath??tab.path} · AI 改动与当前文件状态冲突`:tab.diffSourcePath??tab.path} onClick={()=>{setDshTabActive(false);setActive(tab.path)}} onAuxClick={event=>{if(event.button===1){event.preventDefault();close(tab)}}} onMouseDown={event=>{if(event.button===1)event.preventDefault()}} onContextMenu={event=>{event.preventDefault();setDshTabActive(false);setActive(tab.path);setTabMenu({x:event.clientX,y:event.clientY,path:tab.path})}}><FileIcon name={tabLabel(tab)} className="dvw-tab-icon"/><span className="dvw-tab-name">{tab.dirty?'● ':''}{tabLabel(tab)}</span>{count>0&&<span className="dvw-tab-review" data-conflict={conflict||undefined} title={`${count} 处 AI 改动待审阅`}>{count}</span>}<span className="dvw-tab-close" onClick={event=>{event.stopPropagation();close(tab)}}><Icon name="close"/></span></button>]})}{conversationIndex===tabs.length&&conversationButton}</div></div><div className="dvw-editor" data-dvw-focused-editor={focused||undefined} data-review={hasActiveReview||undefined} data-outline={markdownPreview&&outlineVisible&&headings.length>0} onKeyDownCapture={event=>{if(!hasActiveReview||activeTab===undefined||!(event.target instanceof Element)||event.target.closest('.monaco-editor')===null)return;const command=event.ctrlKey||event.metaKey;if(command&&!event.altKey&&!event.shiftKey&&event.key==='Enter'){event.preventDefault();event.stopPropagation();keepReview(activeReviewChanges.map(change=>change.id));return}if(command&&!event.altKey&&!event.shiftKey&&event.key==='Backspace'){event.preventDefault();event.stopPropagation();rejectReview(activeReviewChanges.map(change=>change.id));return}const singleModifier=navigator.userAgent.includes('Mac')?event.ctrlKey&&!event.metaKey&&!event.altKey:event.altKey&&!command;if(singleModifier&&!event.shiftKey&&(event.code==='KeyY'||event.code==='KeyN')){const change=inlineReviewChanges.find(item=>item.id===reviewActiveId)??inlineReviewChanges[0];if(change===undefined)return;event.preventDefault();event.stopPropagation();if(event.code==='KeyY')keepReview([change.id]);else rejectReview([change.id])}}}>{error&&<div className="dvw-error"><button className="dvw-icon" onClick={()=>setError(undefined)}><Icon name="close"/></button>{error}</div>}{markdownPreview&&outlineVisible&&headings.length>0&&<MarkdownOutline headings={headings} onClose={()=>setOutlineVisible(false)} onHeading={selectHeading}/>} {markdown&&activeTab&&<div className="dvw-editor-toolbar"><button className="dvw-icon dvw-outline-toggle" data-active={outlineVisible} title={outlineVisible?'关闭 Markdown 大纲':'显示 Markdown 大纲'} onClick={()=>setOutlineVisible(value=>!value)}><Icon name="list-tree"/></button><button className="dvw-mode-button" data-active={!activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:false}:tab))}><Icon name="code"/> 源码</button><button className="dvw-mode-button" data-active={activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:true}:tab))}><Icon name="preview"/> 预览</button></div>}{activeTab?.diff&&!showTextDiff&&<div className="dvw-editor-toolbar dvw-diff-toolbar">{diffControls}</div>}<div className="dvw-editor-body" data-toolbar={markdown||activeTab?.diff!==undefined} style={{top:(markdown&&!activeTab?.preview?35:0)+(activeTab?.diff&&!showTextDiff?35:0)}}>{conversation?.active?<div data-dvw-conversation-editor=""/>:activeTab===undefined?<div className="dvw-empty"><div><strong>DSH Workbench</strong><br/>从资源管理器或搜索结果打开文件<div className="dvw-start-tools"><button onClick={()=>{if(snapshot.bottomPanel!=='terminal')service.toggleBottomPanel('terminal');queueMicrotask(()=>service.runCommand('terminal.new'))}} disabled={!terminalAvailable}><Icon name="terminal"/>新建终端</button><button onClick={openSwitcher}><Icon name="folder-opened"/>打开工作区</button>{groups.length>1&&group.tabs.length===0&&conversation===undefined&&<button title="关闭当前空白编辑组" onClick={()=>closeEmptyGroup(group.id)}><Icon name="close"/>关闭</button>}</div></div></div>:activeTab.diff?diffMarkdown&&activeTab.preview?<MarkdownPreview source={activeTab.diff.modified} sessionId={sessionId} path={activeTab.diffSourcePath??''}/>:<MonacoDiffEditor uri={`${workspace?.cwd??''}/${activeTab.path}`} original={activeTab.diff.original} modified={activeTab.diff.modified} mode={diffMode} style={gitDiffStyle} viewControls={diffControls} versions={diffVersions} sourcePath={activeTab.diffSourcePath} blame={activeTab.diff.blame} blameSessionId={gitLineBlame?sessionId:undefined} reviewActions={gitReviewPath===undefined?undefined:{onAsk:range=>askFileToDsh(gitReviewPath,range)}} theme={colorScheme} fontSize={fontSize}/>:activeTab.imageUrl?<ImagePreview key={activeTab.path} src={activeTab.imageUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.documentPreview&&activeTab.documentUrl?<DocumentPreview key={activeTab.path} kind={activeTab.documentPreview} src={activeTab.documentUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.loaded===false?<div className="dvw-message">{activeTab.loadError===undefined?'正在加载文件…':<>{activeTab.loadError} <button type="button" onClick={()=>{setTabsIn(group.id,rows=>rows.map(row=>row.path===activeTab.path?{...row,loadError:undefined}:row));loadTab(activeTab.path,group.id)}}>重试读取文件</button></>}</div>:markdown&&activeTab.preview?<MarkdownPreview source={activeTab.draft} sessionId={sessionId} path={activeTab.path}/>:activeTab.binary||activeTab.tooLarge?<div className="dvw-message">{activeTab.binary?'二进制文件无法在文本编辑器或差异视图中打开':`文件超过 5 MiB：${activeTab.path}`}{activeTab.binary&&activeTab.diffSourcePath!==undefined&&!activeTab.path.startsWith('diff:commit:')&&<button onClick={()=>void openPath(activeTab.diffSourcePath!)}>打开文件</button>}</div>:<MonacoEditor viewScope={group.id} uri={activeTab.referenceUri??editorModelUri(workspace?.cwd??'',activeTab.path)} readOnly={activeTab.referenceUri!==undefined} aiCompletion={focused&&!showingDshPanel&&!switcherOpen&&!isRemoteFileUri(activeTab.path)?inlineCompletion:undefined} onCompletionError={setError} breakpoints={(debugState.breakpoints[activeTab.path]??[]).map(row=>row.line)} pausedLine={debugState.frames.find(frame=>{if(frame.path===undefined)return false;const norm=(v:string)=>v.replace(/\\/g,'/');return norm(frame.path).endsWith(norm(activeTab.path))})?.line} onToggleBreakpoint={line=>{if(sessionId!==undefined&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path))debugController.toggleBreakpoint(sessionId,activeTab.path,line)}} onAddToDsh={activeTab.referenceUri===undefined?selection=>addReferenceToDsh(activeTab.path,{selection}):undefined} value={activeTab.draft} theme={colorScheme} fontSize={fontSize} minimap={minimap} line={activeTab.line} endLine={activeTab.endLine} column={activeTab.column} highlight={activeTab.highlight} focusOnReveal={activeTab.focusOnReveal} blame={gitLineBlame&&sessionId&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path)?{sessionId,path:activeTab.path,revision:activeTab.revision,dirty:activeTab.dirty}:undefined} review={reviewEnabled&&inlineReviewChanges.length>0?{changes:inlineReviewChanges.map(change=>({...change,...(reviewSnapshot.conflicts[change.id]===undefined?{}:{conflict:reviewSnapshot.conflicts[change.id]})})),activeId:reviewActiveId,busy:reviewSnapshot.busy||reviewSnapshot.working,rejectDisabled:reviewSnapshot.busy||reviewSnapshot.working||activeTab.dirty,onFocus:setReviewActiveId,onKeep:changeId=>keepReview([changeId]),onReject:changeId=>rejectReview([changeId]),onAsk:change=>askFileToDsh(activeTab.path,locateReviewChange(activeTab.draft,change))}:undefined} onChange={draft=>updateDraft(activeTab.path,draft)} onSave={()=>void save(activeTab)}/>}</div></div></>
   }
 
   // ---- editor groups -------------------------------------------------------

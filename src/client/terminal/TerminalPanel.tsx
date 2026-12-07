@@ -14,15 +14,15 @@ function terminalTheme(colorScheme: BottomPanelProps['colorScheme']) {
     : { background: '#ffffff', foreground: '#1d2025', cursor: '#4b515b', selectionBackground: '#add6ff', selectionForeground: '#1d2025', ...LIGHT_ANSI }
 }
 
-type TerminalActions = Pick<BottomPanelProps, 'colorScheme' | 'cwd' | 'onOpenFile'>
-function XtermView({ workspace, id, colorScheme, cwd, onOpenFile }: TerminalActions & { workspace: TerminalWorkspaceController; id: string }) {
+type TerminalActions = Pick<BottomPanelProps, 'colorScheme' | 'cwd' | 'onOpenFile' | 'onAskDsh'>
+function XtermView({ workspace, id, colorScheme, cwd, onOpenFile, onAskDsh }: TerminalActions & { workspace: TerminalWorkspaceController; id: string }) {
   const model = workspace.view(id)
   const state = useSyncExternalStore(model.state.subscribe, model.state.getSnapshot)
   const root = useRef<HTMLDivElement>(null)
   const screen = useRef<Terminal>()
   const fit = useRef<FitAddon>()
   const revision = useRef(0)
-  const [menu, setMenu] = useState<{ x: number; y: number }>()
+  const [menu, setMenu] = useState<{ x: number; y: number; selection: string }>()
   const current = useRef(state)
   current.current = state
   const measure = () => {
@@ -47,7 +47,7 @@ function XtermView({ workspace, id, colorScheme, cwd, onOpenFile }: TerminalActi
     const contextmenu = (event: MouseEvent) => {
       event.preventDefault()
       event.stopPropagation()
-      setMenu({ x: Math.min(event.clientX, window.innerWidth - 172), y: Math.min(event.clientY, window.innerHeight - 152) })
+      setMenu({ x: Math.max(0, Math.min(event.clientX, window.innerWidth - 172)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 180)), selection: terminal.getSelection() })
     }
     root.current.addEventListener('contextmenu', contextmenu, true)
     // `typed` tells the host this input comes from a person, so an agent terminal hands control over instead of ignoring it.
@@ -102,6 +102,7 @@ function XtermView({ workspace, id, colorScheme, cwd, onOpenFile }: TerminalActi
     <div ref={root} className="dvw-terminal-host"/>
     {menu !== undefined && <div className="dvw-context-menu dvw-terminal-menu" role="menu" style={{ left: menu.x, top: menu.y }} onPointerDown={event => event.stopPropagation()}>
       <button role="menuitem" disabled={terminal === undefined || !terminal.hasSelection()} onClick={() => run(() => { const text = terminal?.getSelection() ?? ''; if (text !== '') void navigator.clipboard.writeText(text) })}>复制</button>
+      {onAskDsh && <button role="menuitem" disabled={!menu.selection.trim()} onClick={() => { setMenu(undefined); onAskDsh(menu.selection) }}>拿这段报错问 DSH</button>}
       <button role="menuitem" disabled={terminal === undefined || !state.writable} onClick={() => run(() => { void navigator.clipboard.readText().then(text => { if (text !== '') terminal?.paste(text) }).catch(() => undefined) })}>粘贴</button>
       <button role="menuitem" disabled={terminal === undefined} onClick={() => run(() => terminal?.selectAll())}>全选</button>
       <button role="menuitem" disabled={terminal === undefined || !state.writable} onClick={() => run(() => model.write('\x0c', true))}>清屏</button>
@@ -110,7 +111,7 @@ function XtermView({ workspace, id, colorScheme, cwd, onOpenFile }: TerminalActi
 }
 
 /** Keep the incumbent terminal layout while using the official process and stream models. */
-export function TerminalPanel({ workspace, colorScheme, cwd, onOpenFile }: BottomPanelProps & { workspace: TerminalWorkspaceController }) {
+export function TerminalPanel({ workspace, colorScheme, cwd, onOpenFile, onAskDsh }: BottomPanelProps & { workspace: TerminalWorkspaceController }) {
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const closeFailures = useSyncExternalStore(workspace.closeFailures.subscribe, workspace.closeFailures.getSnapshot)
   const [active, setActive] = useState<string>()
@@ -142,7 +143,7 @@ export function TerminalPanel({ workspace, colorScheme, cwd, onOpenFile }: Botto
     <div className="dvw-terminal-main">
       {snapshot.error !== undefined && <div className="dvw-terminal-error">{snapshot.error}</div>}
       {closeFailures.map(failure => <div className="dvw-terminal-notice" role="alert" key={failure.id}><span>终端“{failure.title}”未能关闭：{failure.message}</span><button onClick={() => workspace.retryClose(failure.id)}>重试关闭</button></div>)}
-      <div className="dvw-terminal-panes" data-split={shown.length > 1 || undefined}>{shown.map(id => <XtermView key={id} workspace={workspace} id={id} colorScheme={colorScheme} cwd={cwd} onOpenFile={onOpenFile} />)}</div>
+      <div className="dvw-terminal-panes" data-split={shown.length > 1 || undefined}>{shown.map(id => <XtermView key={id} workspace={workspace} id={id} colorScheme={colorScheme} cwd={cwd} onOpenFile={onOpenFile} onAskDsh={onAskDsh} />)}</div>
     </div>
     <div className="dvw-terminal-resizer" role="separator" aria-label="终端列表宽度" aria-orientation="vertical" onPointerDown={event => {
       if (event.button !== 0) return

@@ -8,12 +8,14 @@ import { settingsHost } from '../../src/client/settings/settingsHost.ts'
 import type { DshConversationMenus } from '../../src/client/dsh/DshConversationPanel.tsx'
 import { setConversationActionVisible } from '../../src/client/dsh/conversationActionVisibility.ts'
 
+const modelMarkers = vi.hoisted(() => vi.fn((): unknown[] => []))
+
 vi.mock('../../src/client/editor/MonacoEditor.tsx', () => ({
   MonacoEditor: () => null,
   MonacoDiffEditor: () => null,
   preloadMonaco: () => {},
   retainEditorModels: () => {},
-  loadMonaco: () => Promise.resolve({ editor: { registerEditorOpener: () => ({ dispose() {} }) } }),
+  loadMonaco: () => Promise.resolve({ editor: { getModelMarkers: modelMarkers, registerEditorOpener: () => ({ dispose() {} }) } }),
 }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -51,6 +53,7 @@ async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void,
             { provider: 'deepseek-official', model: 'deepseek-v4-pro', id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', providerName: 'DeepSeek' },
           ], unavailable: [], defaultModel: { provider: 'deepseek-official', model: 'deepseek-flash' } }
         : method === 'git.status' ? {repository:'/tmp/audit', branch:'main', ahead:0, behind:0, changes:[]}
+        : method === 'fs.existingFiles' ? ['sidebar-reference.txt']
         : method === 'fs.list' ? [{ name: 'sidebar-reference.txt', path: 'sidebar-reference.txt', kind: 'file' }, { name: 'index.html', path: 'index.html', kind: 'file' }]
         : method === 'preview.site' ? { url: 'http://127.0.0.1:8123/index.html' }
         : method === 'fs.read' ? { path: 'sidebar-reference.txt', content: 'hello', revision: 'r1', size: 5, binary: false, tooLarge: false }
@@ -497,6 +500,41 @@ it.each(['menu', 'shortcut'])('appends every selected file to one existing draft
   await vi.waitFor(() => expect(input.value).toBe('请一起检查 `sidebar-reference.txt` `index.html` '))
   expect(changed).toHaveBeenCalledTimes(1)
   expect(input.selectionStart).toBe(input.value.length)
+})
+
+it('appends terminal output to the active draft with one reference per file and line', async () => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>已有问题</textarea></div>'
+  document.body.append(conversation)
+  const input = conversation.querySelector('textarea')!
+  const service = await mount()
+  const selection = 'failed\n  at sidebar-reference.txt:2:3\n  at /tmp/audit/sidebar-reference.txt:2:5\n  at removed.ts:7'
+  await act(async () => {
+    service.registerBottomPanel({ id: 'terminal', title: '终端', component: ({ onAskDsh }) =>
+      <button id="ask-terminal" onClick={() => onAskDsh!(selection)}>问 DSH</button> })
+    service.toggleBottomPanel('terminal')
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('#ask-terminal')!.click())
+  await vi.waitFor(() => expect(input.value).toBe(`已有问题\n${selection}\n\`sidebar-reference.txt:2\` `))
+})
+
+it('adds a problem message, source, coordinates and range to the draft', async () => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>诊断</textarea></div>'
+  document.body.append(conversation)
+  const service = await mount()
+  modelMarkers.mockReturnValueOnce([{
+    owner: 'ts', source: 'typescript', severity: 8, message: 'Type mismatch',
+    resource: new URL('file:///tmp/audit/sidebar-reference.txt'),
+    startLineNumber: 3, startColumn: 7, endLineNumber: 5, endColumn: 2,
+  }])
+  await act(async () => document.querySelector<HTMLElement>('[data-tree-path="sidebar-reference.txt"]')!.click())
+  await act(async () => service.toggleBottomPanel('problems'))
+  await act(async () => document.querySelector<HTMLButtonElement>('.dvw-problem-row button:last-child')!.click())
+  await vi.waitFor(() => expect(conversation.querySelector('textarea')!.value)
+    .toBe('诊断\nsidebar-reference.txt:3:7 [typescript]\nType mismatch\n`sidebar-reference.txt:3-5` '))
 })
 
 it('reports the fitted separator range without saving the temporary left-pane width', async () => {

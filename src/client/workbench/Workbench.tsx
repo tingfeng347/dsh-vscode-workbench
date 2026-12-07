@@ -44,9 +44,10 @@ import { CenteredOpenWith, openExternal } from '../workspace/OpenWith.tsx'
 import type { DshNavigation, WorkspaceChoice } from '../dsh/dshNavigation.ts'
 import { languageServerIdForPath, LspManager, type LspRuntimeStatus, type LspServerStatus, type RenamePreviewFile } from '../lsp/lsp.ts'
 import { LspWorkspaceDocuments } from '../lsp/lspWorkspace.ts'
+import { terminalFileLocations } from '../terminal/fileLocations.ts'
 import { ProblemsPanel, type Problem } from '../lsp/ProblemsPanel.tsx'
 import { TS_INTELLISENSE_KEY, disposeTypeScriptProject, indexTypeScriptProject, refreshIndexedFiles, tsIntellisenseEnabled, typeScriptProjectStatus, projectModelPath, workspacePathFromModel } from '../editor/typescriptProject.ts'
-import { ADD_TO_DSH_SHORTCUT, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, type DshLineRange, type DshReferenceInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
+import { ADD_TO_DSH_SHORTCUT, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, type DshLineRange, type DshDraftInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
 import { DocumentPreview, documentPreviewKind, type DocumentPreviewKind } from '../preview/documentPreview.tsx'
 import { ImagePreview } from '../preview/ImagePreview.tsx'
 import type { PreviewView } from '../preview/PreviewViewport.tsx'
@@ -1714,7 +1715,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       setSshChat({ session: sessionId, status })
     }
   }, [sessionId])
-  const addToDsh=useCallback((reference:string|DshReferenceInsert|DshReferenceInsert[])=>{
+  const addToDsh=useCallback((reference:DshDraftInsert)=>{
     showConversation()
     let frames=0
     const attempt=async()=>{
@@ -1730,7 +1731,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   },[showConversation,sessionId])
   const localChatTarget = useRef(sshChatStatus?.target)
   localChatTarget.current = sshChatStatus?.target
-  const addLocalReferences = useCallback((references: DshReferenceInsert[]) => {
+  const addLocalReferences = useCallback((references: DshDraftInsert) => {
     if (localChatTarget.current !== undefined) {
       setError('当前 DSH 对话指向 SSH 工作区。请切换到本地工作区再添加本地文件。')
       return
@@ -1762,6 +1763,32 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const addEntriesToDsh = useCallback((entries: readonly Pick<FileEntry, 'path' | 'kind'>[]) => {
     addLocalReferences(entries.map(entry => dshReferenceInsert(entry.path, { directory: entry.kind === 'directory' })))
   }, [addLocalReferences])
+  const askAboutTerminalSelection = async (text: string) => {
+    if (!workspace || !sessionId) return
+    const locations = terminalFileLocations(text, workspace.cwd)
+    const paths = [...new Set(locations.map(location => location.path))]
+    const revision = sshChatRevision.current
+    const existing = new Set(paths.length
+      ? await api<string[]>('fs.existingFiles', { sessionId, paths }, AbortSignal.timeout(3000), { retry: false }).catch(() => [])
+      : [])
+    const target = referenceTarget.current
+    if (!target.visible || target.sessionId !== sessionId || sshChatRevision.current !== revision) return
+    const references = new Map<string, ReturnType<typeof dshReferenceInsert>>()
+    for (const { path, line } of locations) {
+      if (!existing.has(path)) continue
+      const chip = dshReferenceInsert(path, { lines: { startLine: line, endLine: line } })
+      references.set(chip.ref, chip)
+    }
+    addLocalReferences({ text, references: [...references.values()] })
+  }
+  const askAboutProblem = ({ path, marker }: Problem) => {
+    const { startLineNumber, startColumn, endLineNumber, source, message } = marker
+    const location = `${path}:${startLineNumber}:${startColumn}`
+    addLocalReferences({
+      text: `${location}${source ? ` [${source}]` : ''}\n${message}`,
+      references: [dshReferenceInsert(path, { lines: { startLine: startLineNumber, endLine: endLineNumber } })],
+    })
+  }
   const openForWorkspace=(path:string,line?:number,column?:number,highlight?:string,focusOnReveal=true,endLine?:number)=>{
     // HTML is a page, not source: hand it to the configured browser so its assets resolve.
     if(line===undefined&&!path.startsWith('diff:')&&/\.html?$/i.test(path)){void openSiteFile(path);return}
@@ -2992,12 +3019,12 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         onClick={()=>service.toggleBottomPanel(snapshot.bottomPanel!)}><Icon name="close"/></button>
     </div><div className="dvw-bottom-body">
       {Terminal&&workspace&&(terminalSelected||retainedTerminalSession===sessionId)&&<div hidden={!terminalSelected} style={{height:'100%'}}>
-        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme} onOpenFile={openPath}/>
+        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme} onOpenFile={openPath} onAskDsh={askAboutTerminalSelection}/>
       </div>}
       {SSHRemoteTerminal&&workspace&&retainedSshTerminalSession===sessionId&&<div hidden={!sshTerminalSelected} style={{height:'100%'}}>
         <SSHRemoteTerminal sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>
       </div>}
-      {snapshot.bottomPanel==='problems'?<ProblemsPanel problems={problems} onOpen={openPath}/>:!terminalSelected&&!sshTerminalSelected&&Panel&&workspace&&<Panel sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>}
+      {snapshot.bottomPanel==='problems'?<ProblemsPanel problems={problems} onOpen={openPath} onAskDsh={askAboutProblem}/>:!terminalSelected&&!sshTerminalSelected&&Panel&&workspace&&<Panel sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>}
     </div></section>}
     {renamePreview!==undefined&&<div className="dvw-confirm-backdrop" onMouseDown={()=>renameDecision.current?.(false)}>
       <section className="dvw-confirm dvw-rename-preview" role="dialog" aria-modal="true" aria-labelledby="dvw-rename-preview-title"

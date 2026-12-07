@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile, readFile } from 'node:fs/promis
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
-import { codiconAsset, createEntry, fileIconAsset, gitAction, gitStatus, listFiles, monacoAsset, pdfWorkerAsset, xlsxAsset, projectSources, readDocument, renameEntry, run, saveDocument, searchWorkspace, uploadFile, workspaceImage, workspaceDownloadFile, workspacePath, workspacePreviewFile } from '../../src/host/host.ts'
+import { codiconAsset, createEntry, fileIconAsset, gitAction, gitStatus, existingWorkspaceFiles, listFiles, monacoAsset, pdfWorkerAsset, xlsxAsset, projectSources, readDocument, renameEntry, run, saveDocument, searchWorkspace, uploadFile, workspaceImage, workspaceDownloadFile, workspacePath, workspacePreviewFile } from '../../src/host/host.ts'
 
 const roots:string[]=[]
 async function temp(){const value=await mkdtemp(join(tmpdir(),'dvw-'));roots.push(value);return value}
@@ -19,6 +19,14 @@ describe('workspace filesystem',()=>{
     const names = (await listFiles(root, '')).map(entry => entry.name)
     expect(new Set(names)).toEqual(new Set(['.agents', '.git', '.env', 'README.md']))
     expect((await listFiles(root, '.agents')).map(entry => entry.name)).toEqual(['.config'])
+  })
+  it('resolves only existing workspace files mentioned in terminal output', async () => {
+    const root = await temp()
+    const outside = await temp()
+    await writeFile(join(root, 'main.ts'), '')
+    await writeFile(join(outside, 'secret'), '')
+    await symlink(outside, join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await existingWorkspaceFiles(root, ['main.ts', 'missing.ts', '.', 'main.ts', 'link/secret'])).toEqual(['main.ts'])
   })
   it('lists lazily and performs guarded mutations',async()=>{const root=await temp();await mkdir(join(root,'src'));await writeFile(join(root,'src','a.ts'),'one');expect((await listFiles(root,'')).map(x=>x.name)).toEqual(['src']);const doc=await readDocument(root,'src/a.ts');await saveDocument(root,'src/a.ts','two',doc.revision);expect(await readFile(join(root,'src','a.ts'),'utf8')).toBe('two');await createEntry(root,'src/b.ts','file');await renameEntry(root,'src/b.ts','src/c.ts');expect((await listFiles(root,'src')).map(x=>x.name)).toEqual(['a.ts','c.ts'])})
   it('rejects traversal and symlink escape',async()=>{const root=await temp();const outside=await temp();await writeFile(join(outside,'secret'),'x');await symlink(outside,join(root,'link'));await expect(workspacePath(root,'../x')).rejects.toMatchObject({code:'path-outside'});await expect(readDocument(root,'link/secret')).rejects.toMatchObject({code:'path-outside'})})

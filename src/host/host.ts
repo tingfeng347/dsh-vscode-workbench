@@ -105,6 +105,23 @@ export async function projectSources(cwd: string, limits: { files?: number; byte
   return { files, truncated }
 }
 
+/** Resolve path candidates from terminal output without reading file contents. */
+export async function existingWorkspaceFiles(cwd: string, paths: string[], signal?: AbortSignal): Promise<string[]> {
+  const files: string[] = []
+  const candidates = [...new Set(paths)]
+  for (let start = 0; start < candidates.length; start += 16) {
+    signal?.throwIfAborted()
+    const batch = await Promise.all(candidates.slice(start, start + 16).map(async path => {
+      try {
+        const { absolute } = await workspacePath(cwd, path)
+        if ((await stat(absolute)).isFile()) return path
+      } catch { /* Output may refer to deleted files or paths outside the workspace. */ }
+    }))
+    for (const path of batch) if (path !== undefined) files.push(path)
+  }
+  return files
+}
+
 export async function listFiles(cwd: string, path: string): Promise<FileEntry[]> {
   const { root, absolute } = await workspacePath(cwd, path)
   const values = await readdir(absolute, { withFileTypes: true })

@@ -15,7 +15,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import type { HostContext } from './host/context.ts'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { commitCatalogFromDsh, firstSupportedCommitModel, generateCommitMessage, loadCommitModelCatalog, loadCommitProviderModels, normalizeCommitModelSelection, normalizeCommitPreferences, type CommitModelCatalog, type CommitModelSelection, type DshChatModelCatalog } from './shared/commit-message.ts'
-import { codiconAsset, createEntry, cwdFor, deleteEntry, fileIconAsset, gitAction, gitBlameLine, gitBlameRange, gitCommitContext, gitPreviewFile, gitStatus, listFiles, openWorkspaceFromPicker, pdfWorkerAsset, xlsxAsset, readDocument, projectSources, renameEntry, saveDocument, workspaceDownloadFile, replaceSearchResults, searchWorkspace, uploadFile, workspacePath, workspacePreviewFile } from './host/host.ts'
+import { codiconAsset, createEntry, cwdFor, deleteEntry, fileIconAsset, gitAction, gitBlameLine, gitBlameRange, gitCommitContext, gitPreviewFile, gitStatus, existingWorkspaceFiles, listFiles, openWorkspaceFromPicker, pdfWorkerAsset, xlsxAsset, readDocument, projectSources, renameEntry, saveDocument, workspaceDownloadFile, replaceSearchResults, searchWorkspace, uploadFile, workspacePath, workspacePreviewFile } from './host/host.ts'
 import { readMonacoAsset } from './host/monacoAsset.ts'
 import { attachLanguageServerSocket, installLsp, lspStatuses, uninstallLsp } from './host/lsp.ts'
 import { createDebugBridge } from './host/debug.ts'
@@ -226,6 +226,7 @@ async function dispatch(ctx: HostContext, method: string, body: Record<string, u
         stringField(body, 'revision'),
       )
     case 'workspace': return { cwd, name: cwd.split(/[\\/]/).at(-1) || cwd }
+    case 'fs.existingFiles': return existingWorkspaceFiles(cwd, stringArrayField(body, 'paths'), signal)
     case 'fs.list': {
       const path = stringField(body, 'path')
       const remote = remoteFileRef(path)

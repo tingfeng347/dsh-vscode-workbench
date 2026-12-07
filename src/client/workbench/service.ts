@@ -9,6 +9,7 @@ export interface BottomPanelProps {
   visible: boolean
   colorScheme: WorkbenchColorScheme
   onOpenFile?(path: string, line: number, column: number): void
+  onAskDsh?(selection: string): void
 }
 export interface BottomPanelContribution { id: string; title: string; component: ComponentType<BottomPanelProps> }
 export interface WorkbenchCommand { id: string; run(): void }

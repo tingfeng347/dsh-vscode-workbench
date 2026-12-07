@@ -13,6 +13,9 @@ export interface DshReferenceInsert {
   fallback: string
 }
 
+export interface DshDraftExcerpt { text: string; references: DshReferenceInsert[] }
+export type DshDraftInsert = string | DshReferenceInsert | DshReferenceInsert[] | DshDraftExcerpt
+
 /** Explorer and editor shortcut that adds the current file or selection to the DSH chat. */
 export const ADD_TO_DSH_SHORTCUT = 'Ctrl+Alt+K'
 
@@ -114,7 +117,7 @@ function textNode(text: string): SerializedNode {
 }
 
 /** Append the selected chips in one editor state update. */
-function insertLexicalReferences(input: LexicalComposerElement, references: readonly DshReferenceInsert[]): boolean {
+function insertLexicalReferences(input: LexicalComposerElement, references: readonly DshReferenceInsert[], excerpt?: string): boolean {
   const editor = input.__lexicalEditor
   if (editor === undefined) return false
   const state = editor.getEditorState().toJSON()
@@ -135,7 +138,16 @@ function insertLexicalReferences(input: LexicalComposerElement, references: read
   paragraph.children ??= []
   const children = paragraph.children
   const tail = children.at(-1)
-  if (tail && tail.type !== 'linebreak' && !/\s$/u.test(tail.text ?? '')) {
+  if (excerpt !== undefined) {
+    const linebreak = () => ({ type: 'linebreak', version: 1 })
+    if (tail && tail.type !== 'linebreak') children.push(linebreak())
+    const lines = excerpt.split(/\r\n|\r|\n/)
+    for (const [index, line] of lines.entries()) {
+      if (index > 0) children.push(linebreak())
+      if (line) children.push(textNode(line))
+    }
+    if (references.length && lines.at(-1)) children.push(linebreak())
+  } else if (tail && tail.type !== 'linebreak' && !/\s$/u.test(tail.text ?? '')) {
     children.push(textNode(' '))
   }
   for (const reference of references) {
@@ -164,14 +176,29 @@ function insertLexicalReferences(input: LexicalComposerElement, references: read
 }
 
 /** Append plain text or a group of native DSH file chips so the official input machine owns the edit. */
-export async function insertIntoDshComposer(reference: string | DshReferenceInsert | DshReferenceInsert[], root: Document | HTMLElement = document): Promise<boolean> {
+export async function insertIntoDshComposer(reference: DshDraftInsert, root: Document | HTMLElement = document): Promise<boolean> {
   const input = findDshComposer(root)
   if (input === null || !composerEditable(input)) return false
   const documentRoot = input.ownerDocument
-  const references = typeof reference === 'string' ? [] : Array.isArray(reference) ? reference : [reference]
-  if (typeof reference !== 'string' && references.length === 0) return false
-  const fallback = typeof reference === 'string' ? reference : references.map(item => item.fallback).join(' ')
-  const text = referenceSeparator(composerText(input), fallback) + (fallback.endsWith('\n') ? fallback : fallback + ' ')
+  let excerpt: string | undefined
+  let references: DshReferenceInsert[] = []
+  let fallback: string
+  if (typeof reference === 'string') {
+    fallback = reference
+  } else {
+    if ('references' in reference) {
+      excerpt = reference.text
+      references = reference.references
+    } else {
+      references = Array.isArray(reference) ? reference : [reference]
+    }
+    if (!references.length && !excerpt) return false
+    const chips = references.map(item => item.fallback).join(' ')
+    fallback = (excerpt ?? '') + (excerpt && chips && !excerpt.endsWith('\n') ? '\n' : '') + chips
+  }
+  const draft = composerText(input)
+  const separator = excerpt && draft && !draft.endsWith('\n') ? '\n' : referenceSeparator(draft, fallback)
+  const text = separator + (fallback.endsWith('\n') || (excerpt !== undefined && !references.length) ? fallback : `${fallback} `)
   input.focus()
   if (input instanceof HTMLTextAreaElement) {
     input.setSelectionRange(input.value.length, input.value.length)
@@ -182,7 +209,7 @@ export async function insertIntoDshComposer(reference: string | DshReferenceInse
     input.dispatchEvent(new Event('input', { bubbles: true }))
     return true
   }
-  if (references.length > 0 && insertLexicalReferences(input as LexicalComposerElement, references)) return true
+  if ((excerpt || references.length > 0) && insertLexicalReferences(input as LexicalComposerElement, references, excerpt)) return true
   const selection = documentRoot.getSelection()
   const range = documentRoot.createRange(); range.selectNodeContents(input); range.collapse(false)
   selection?.removeAllRanges(); selection?.addRange(range)

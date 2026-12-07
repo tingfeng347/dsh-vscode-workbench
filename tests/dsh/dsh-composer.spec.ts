@@ -143,6 +143,28 @@ describe('DSH composer insertion', () => {
     ])
   })
 
+  it('appends a multiline excerpt and its chip to Lexical in one edit', async () => {
+    document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
+    const input = document.querySelector<HTMLElement>('[data-composer-input]')!
+    const setEditorState = vi.fn()
+    Object.assign(input, { __lexicalEditor: {
+      getEditorState: () => ({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: '先看这里' }] }] } }) }),
+      parseEditorState: JSON.parse, setEditorState, focus: vi.fn(),
+    } })
+    expect(await insertIntoDshComposer({ text: 'Error!\r\n  at a.ts:3:4', references: [dshReferenceInsert('a.ts', { lines: { startLine: 3, endLine: 3 } })] })).toBe(true)
+    expect(setEditorState).toHaveBeenCalledTimes(1)
+    expect(setEditorState.mock.calls[0]![0].root.children[0].children).toMatchObject([
+      { text: '先看这里' }, { type: 'linebreak' }, { text: 'Error!' }, { type: 'linebreak' },
+      { text: '  at a.ts:3:4' }, { type: 'linebreak' }, { type: 'reference-chip', ref: '@a.ts:3' }, { text: ' ' },
+    ])
+  })
+
+  it('keeps the exact selected output when it contains no file references', async () => {
+    document.body.innerHTML = '<div data-composer-card><textarea>已有草稿</textarea></div>'
+    expect(await insertIntoDshComposer({ text: 'AssertionError\n  expected 1, got 0', references: [] })).toBe(true)
+    expect(document.querySelector('textarea')!.value).toBe('已有草稿\nAssertionError\n  expected 1, got 0')
+  })
+
   it('drops hidden whitespace before the first reference chip', async () => {
     document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input>   </div></div>'
     const input = document.querySelector<HTMLElement>('[data-composer-input]')!

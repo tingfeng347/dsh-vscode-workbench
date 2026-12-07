@@ -469,6 +469,36 @@ it('reveals the conversation when adding a file from a cramped workspace', async
   expect(conversation.querySelector('textarea')?.value).toContain('draft')
 })
 
+it.each(['menu', 'shortcut'])('appends every selected file to one existing draft via %s', async action => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>请一起检查</textarea></div>'
+  document.body.append(conversation)
+  const input = conversation.querySelector('textarea')!
+  const changed = vi.fn()
+  input.addEventListener('input', changed)
+  await mount()
+  const paths = ['sidebar-reference.txt', 'index.html']
+  for (const path of paths) {
+    const row = document.querySelector<HTMLElement>(`[data-tree-path="${path}"]`)!
+    await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+  }
+  if (action === 'menu') {
+    const row = document.querySelector<HTMLElement>('[data-tree-path="sidebar-reference.txt"]')!
+    await act(async () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.includes('将 2 个文件添加到 DSH 对话'))
+    expect(button).toBeDefined()
+    await act(async () => button!.click())
+  } else {
+    await act(async () => document.querySelector('[role="tree"]')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, altKey: true, bubbles: true }),
+    ))
+  }
+  await vi.waitFor(() => expect(input.value).toBe('请一起检查 `sidebar-reference.txt` `index.html` '))
+  expect(changed).toHaveBeenCalledTimes(1)
+  expect(input.selectionStart).toBe(input.value.length)
+})
+
 it('reports the fitted separator range without saving the temporary left-pane width', async () => {
   vi.stubGlobal('innerWidth', 1042)
   await mount(undefined, undefined, { rightSidebar: mockNativeDock('push', 299.4) })

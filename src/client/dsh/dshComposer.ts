@@ -113,15 +113,15 @@ function textNode(text: string): SerializedNode {
   return { detail: 0, format: 0, mode: 'normal', style: '', text, type: 'text', version: 1 }
 }
 
-/** Insert one real Lexical reference-chip node without replacing the user's existing draft. */
-function insertLexicalReference(input: LexicalComposerElement, reference: DshReferenceInsert): boolean {
+/** Append the selected chips in one editor state update. */
+function insertLexicalReferences(input: LexicalComposerElement, references: readonly DshReferenceInsert[]): boolean {
   const editor = input.__lexicalEditor
   if (editor === undefined) return false
   const state = editor.getEditorState().toJSON()
   const root = state.root
   if (root?.children === undefined) return false
-  let paragraph = [...root.children].reverse().find(node => node.type === 'paragraph')
-  if (paragraph === undefined) {
+  let paragraph = root.children.at(-1)
+  if (paragraph?.type !== 'paragraph') {
     paragraph = { children: [], direction: null, format: '', indent: 0, type: 'paragraph', version: 1 }
     root.children.push(paragraph)
   }
@@ -134,18 +134,22 @@ function insertLexicalReference(input: LexicalComposerElement, reference: DshRef
   }
   paragraph.children ??= []
   const children = paragraph.children
-  const tail = [...children].reverse().find(node => node.type === 'text')?.text ?? ''
-  if (tail !== '' && !/\s$/u.test(tail)) children.push(textNode(' '))
-  children.push({
-    appearance: reference.appearance,
-    clipboardText: reference.clipboardText,
-    invalid: false,
-    label: reference.label,
-    ref: reference.ref,
-    source: reference.source,
-    type: 'reference-chip',
-    version: 1,
-  }, textNode(' '))
+  const tail = children.at(-1)
+  if (tail && tail.type !== 'linebreak' && !/\s$/u.test(tail.text ?? '')) {
+    children.push(textNode(' '))
+  }
+  for (const reference of references) {
+    children.push({
+      appearance: reference.appearance,
+      clipboardText: reference.clipboardText,
+      invalid: false,
+      label: reference.label,
+      ref: reference.ref,
+      source: reference.source,
+      type: 'reference-chip',
+      version: 1,
+    }, textNode(' '))
+  }
   editor.setEditorState(editor.parseEditorState(JSON.stringify(state)))
   editor.focus(() => {
     const selection = input.ownerDocument.getSelection()
@@ -159,13 +163,15 @@ function insertLexicalReference(input: LexicalComposerElement, reference: DshRef
   return true
 }
 
-/** Append plain text or one native DSH file chip so the official input machine owns the edit. */
-export async function insertIntoDshComposer(reference: string | DshReferenceInsert, root: Document | HTMLElement = document): Promise<boolean> {
+/** Append plain text or a group of native DSH file chips so the official input machine owns the edit. */
+export async function insertIntoDshComposer(reference: string | DshReferenceInsert | DshReferenceInsert[], root: Document | HTMLElement = document): Promise<boolean> {
   const input = findDshComposer(root)
   if (input === null || !composerEditable(input)) return false
   const documentRoot = input.ownerDocument
-  const fallback = typeof reference === 'string' ? reference : reference.fallback
-  const text = referenceSeparator(composerText(input), fallback) + (fallback.endsWith('\n') ? fallback : `${fallback} `)
+  const references = typeof reference === 'string' ? [] : Array.isArray(reference) ? reference : [reference]
+  if (typeof reference !== 'string' && references.length === 0) return false
+  const fallback = typeof reference === 'string' ? reference : references.map(item => item.fallback).join(' ')
+  const text = referenceSeparator(composerText(input), fallback) + (fallback.endsWith('\n') ? fallback : fallback + ' ')
   input.focus()
   if (input instanceof HTMLTextAreaElement) {
     input.setSelectionRange(input.value.length, input.value.length)
@@ -176,7 +182,7 @@ export async function insertIntoDshComposer(reference: string | DshReferenceInse
     input.dispatchEvent(new Event('input', { bubbles: true }))
     return true
   }
-  if (typeof reference !== 'string' && insertLexicalReference(input as LexicalComposerElement, reference)) return true
+  if (references.length > 0 && insertLexicalReferences(input as LexicalComposerElement, references)) return true
   const selection = documentRoot.getSelection()
   const range = documentRoot.createRange(); range.selectNodeContents(input); range.collapse(false)
   selection?.removeAllRanges(); selection?.addRange(range)

@@ -109,7 +109,7 @@ interface TreeProps {
   onOpenSource(path: string): void
   onChange(): void
   onUpload(directory: string, files: FileList): void
-  onAddToDsh(path: string, directory: boolean, selection?: readonly string[]): void
+  onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void
 }
 interface CreatingEntry { kind: 'file' | 'directory'; directory: string; value: string; error?: string }
 
@@ -443,12 +443,16 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
   </div>)}{context && (() => {
     const selectedForContext = selectedPaths.has(context.entry.path)
     const paths = selectedForContext && selectedPaths.size > 0 ? [...selectedPaths] : [context.entry.path]
+    const contextEntries = selectedForContext ? selectedEntries : [context.entry]
+    const deleteCount = outermostTreeEntries(contextEntries).length
     const single = paths.length === 1
     return <div className="dvw-context-menu" role="menu" style={{ left: context.x, top: context.y }} onPointerDown={event => event.stopPropagation()}>
       <button role="menuitem" onClick={() => { onCreate('file', entryDirectory(context.entry)); setContext(undefined) }}><Icon name="new-file"/>新建文件</button>
       <button role="menuitem" onClick={() => { onCreate('directory', entryDirectory(context.entry)); setContext(undefined) }}><Icon name="new-folder"/>新建文件夹</button>
       <div className="dvw-menu-separator" role="separator"/>
-      {single && <button role="menuitem" onClick={() => { onAddToDsh(context.entry.path, context.entry.kind === 'directory'); setContext(undefined) }}><DshMark size={14}/>添加到 DSH 对话<kbd>{ADD_TO_DSH_SHORTCUT}</kbd></button>}
+      <button role="menuitem" onClick={() => { onAddToDsh(contextEntries); setContext(undefined) }}>
+        <DshMark size={14}/>{single ? '添加到 DSH 对话' : `将 ${contextEntries.length} 个${contextEntries.every(entry => entry.kind === 'file') ? '文件' : '项目'}添加到 DSH 对话`}<kbd>{ADD_TO_DSH_SHORTCUT}</kbd>
+      </button>
       <button role="menuitem" onClick={() => { void copyText(paths.join('\n')); setContext(undefined) }}><Icon name="copy"/>复制{single ? '相对路径' : ` ${paths.length} 个相对路径`}</button>
       <button role="menuitem" onClick={() => { void copyText(paths.map(path => absoluteEntryPath(root, path)).join('\n')); setContext(undefined) }}><Icon name="copy"/>复制{single ? '绝对路径' : ` ${paths.length} 个绝对路径`}</button>
       {single && context.entry.kind === 'file' && /\.html?$/i.test(context.entry.path) && <button role="menuitem" onClick={() => {
@@ -458,12 +462,12 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
       {single && <button role="menuitem" onClick={() => { void openExternal(sessionId, context.entry.path).catch(error => alert(error instanceof Error ? error.message : String(error))); setContext(undefined) }}><Icon name="link-external"/>用默认应用打开</button>}
       {single && <button role="menuitem" onClick={() => { void openExternal(sessionId, context.entry.path, { reveal: true }).catch(error => alert(error instanceof Error ? error.message : String(error))); setContext(undefined) }}><Icon name="folder-opened"/>显示文件位置</button>}
       {single && <button role="menuitem" onClick={() => { setRenaming({ path: context.entry.path, value: context.entry.name }); setContext(undefined) }}><Icon name="edit"/>重命名</button>}
-      <button className="dvw-context-delete" role="menuitem" onClick={() => { onDelete(selectedForContext ? selectedEntries : [context.entry]); setContext(undefined) }}><Icon name="trash"/>删除{selectedForContext && selectedEntries.length > 1 ? ` ${selectedEntries.length} 个项目` : ''}</button>
+      <button className="dvw-context-delete" role="menuitem" onClick={() => { onDelete(contextEntries); setContext(undefined) }}><Icon name="trash"/>删除{selectedForContext && deleteCount > 1 ? ` ${deleteCount} 个项目` : ''}</button>
     </div>
   })()}</>
 }
 
-function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(path: string, directory: boolean): void }) {
+function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void }) {
   // The row the user last clicked, which the Explorer shortcut adds to the DSH chat.
   const lastEntry = useRef<{ path: string; directory: boolean }>()
   // Like DSH's workspace directory browser, this client-side filter resets on each open.
@@ -642,7 +646,7 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
     if (row.kind === 'directory') setSelectedDirectory(row.path)
     tree?.focus({ preventScroll: true })
   }
-  const selectedEntries = outermostTreeEntries([...selectionEntries.values()].filter(entry => selection.selected.has(entry.path)))
+  const selectedEntries = [...selectionEntries.values()].filter(entry => selection.selected.has(entry.path))
   const requestDelete = (entries: readonly FileEntry[]) => {
     const next = outermostTreeEntries(entries)
     if (next.length > 0) setPendingDelete(next)
@@ -703,9 +707,11 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
       applyTreeSelection({ selected: new Set() }, [])
       return
     }
-    if (event.key === 'Enter' && selectedEntries.length === 1) {
+    if (event.key === 'Enter') {
+      const targets = outermostTreeEntries(selectedEntries)
+      if (targets.length !== 1) return
       event.preventDefault()
-      const entry = selectedEntries[0]!
+      const entry = targets[0]!
       if (entry.kind === 'directory') setExpanded(current => {
         const next = new Set(current)
         if (next.has(entry.path)) next.delete(entry.path)
@@ -744,9 +750,10 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
       }
       return
     }
-    if (isAddToDshShortcut(event.nativeEvent) && lastEntry.current !== undefined) {
+    if (isAddToDshShortcut(event.nativeEvent) && (selectedEntries.length > 0 || lastEntry.current !== undefined)) {
       event.preventDefault()
-      props.onAddToDsh(lastEntry.current.path, lastEntry.current.directory)
+      if (selectedEntries.length > 0) props.onAddToDsh(selectedEntries)
+      else if (lastEntry.current) props.onAddToDsh([{ path: lastEntry.current.path, kind: lastEntry.current.directory ? 'directory' : 'file' }])
     }
   }
   return <>
@@ -1707,7 +1714,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       setSshChat({ session: sessionId, status })
     }
   }, [sessionId])
-  const addToDsh=useCallback((reference:string|DshReferenceInsert)=>{
+  const addToDsh=useCallback((reference:string|DshReferenceInsert|DshReferenceInsert[])=>{
     showConversation()
     let frames=0
     const attempt=async()=>{
@@ -1721,14 +1728,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     }
     requestAnimationFrame(()=>void attempt())
   },[showConversation,sessionId])
+  const localChatTarget = useRef(sshChatStatus?.target)
+  localChatTarget.current = sshChatStatus?.target
+  const addLocalReferences = useCallback((references: DshReferenceInsert[]) => {
+    if (localChatTarget.current !== undefined) {
+      setError('当前 DSH 对话指向 SSH 工作区。请切换到本地工作区再添加本地文件。')
+      return
+    }
+    addToDsh(references)
+  }, [addToDsh])
   const addReferenceToDsh = useCallback((path: string, options: DshReferenceOptions) => {
     const remote = remoteFileParts(path)
     if (remote === undefined) {
-      if (sshChatStatus?.target !== undefined) {
-        setError('当前 DSH 对话指向 SSH 工作区。请切换到本地工作区再添加本地文件。')
-        return
-      }
-      addToDsh(dshReferenceInsert(path, options))
+      addLocalReferences([dshReferenceInsert(path, options)])
       return
     }
     if (!sshChatStatus?.available) {
@@ -1746,8 +1758,10 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     void selectSshChat(remote.connectionId).then(() => {
       addToDsh(dshReferenceInsert(remote.remotePath, options))
     }).catch(error => setError(error instanceof Error ? error.message : String(error)))
-  }, [addToDsh, selectSshChat, sshChatStatus])
-  const addEntryToDsh = useCallback((path: string, directory: boolean) => addReferenceToDsh(path, { directory }), [addReferenceToDsh])
+  }, [addToDsh, addLocalReferences, selectSshChat, sshChatStatus])
+  const addEntriesToDsh = useCallback((entries: readonly Pick<FileEntry, 'path' | 'kind'>[]) => {
+    addLocalReferences(entries.map(entry => dshReferenceInsert(entry.path, { directory: entry.kind === 'directory' })))
+  }, [addLocalReferences])
   const openForWorkspace=(path:string,line?:number,column?:number,highlight?:string,focusOnReveal=true,endLine?:number)=>{
     // HTML is a page, not source: hand it to the configured browser so its assets resolve.
     if(line===undefined&&!path.startsWith('diff:')&&/\.html?$/i.test(path)){void openSiteFile(path);return}
@@ -2944,7 +2958,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         ]}
         order={activityOrder} hidden={activityHidden}
         onOrderChange={setActivityOrder} onHiddenChange={setActivityHidden}/>
-    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntryToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
+    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntriesToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
       <button className="dvw-outline-head" type="button" aria-expanded={codeOutlineOpen} onClick={()=>setCodeOutlineOpen(value=>!value)}>
         <Icon name={codeOutlineOpen?'chevron-down':'chevron-right'}/> 大纲
       </button>

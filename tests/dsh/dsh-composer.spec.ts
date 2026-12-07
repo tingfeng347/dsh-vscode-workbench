@@ -82,7 +82,7 @@ describe('DSH composer insertion', () => {
     expect(await insertIntoDshComposer('`b`')).toBe(false)
   })
 
-  it('inserts a native Lexical reference chip while preserving the draft', async () => {
+  it('inserts multiple native Lexical reference chips in one update while preserving the draft', async () => {
     document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
     const input = document.querySelector<HTMLElement>('[data-composer-input]')!
     const state = {
@@ -119,7 +119,7 @@ describe('DSH composer insertion', () => {
       setEditorState,
     }
 
-    expect(await insertIntoDshComposer(dshReferenceInsert('src/a.ts'))).toBe(true)
+    expect(await insertIntoDshComposer([dshReferenceInsert('src/a.ts'), dshReferenceInsert('docs with spaces', { directory: true })])).toBe(true)
     expect(setEditorState).toHaveBeenCalledOnce()
     const parsed = setEditorState.mock.calls[0]?.[0] as typeof state
     const children = parsed.root.children[0]!.children
@@ -133,6 +133,10 @@ describe('DSH composer insertion', () => {
       type: 'reference-chip',
       version: 1,
     })
+    expect(children.filter(node => node.type === 'reference-chip')).toMatchObject([
+      { ref: '@src/a.ts', appearance: 'file' },
+      { ref: '@"docs with spaces/"', appearance: 'folder' },
+    ])
     expect(children.slice(0, 2)).toEqual([
       { detail: 0, format: 0, mode: 'normal', style: '', text: 'explain', type: 'text', version: 1 },
       { detail: 0, format: 0, mode: 'normal', style: '', text: ' ', type: 'text', version: 1 },

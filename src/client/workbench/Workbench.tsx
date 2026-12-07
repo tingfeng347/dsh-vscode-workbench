@@ -2992,7 +2992,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         onClick={()=>service.toggleBottomPanel(snapshot.bottomPanel!)}><Icon name="close"/></button>
     </div><div className="dvw-bottom-body">
       {Terminal&&workspace&&(terminalSelected||retainedTerminalSession===sessionId)&&<div hidden={!terminalSelected} style={{height:'100%'}}>
-        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme}/>
+        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme} onOpenFile={openPath}/>
       </div>}
       {SSHRemoteTerminal&&workspace&&retainedSshTerminalSession===sessionId&&<div hidden={!sshTerminalSelected} style={{height:'100%'}}>
         <SSHRemoteTerminal sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>

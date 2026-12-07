@@ -3,7 +3,13 @@ import type { ComponentType } from 'react'
 export type WorkbenchView = 'explorer' | 'search' | 'git' | 'ssh'
 export type WorkbenchColorScheme = 'dark' | 'light' | 'eyecare'
 export type WorkbenchTheme = WorkbenchColorScheme | 'dsh'
-export interface BottomPanelProps { sessionId: string; cwd: string; visible: boolean; colorScheme: WorkbenchColorScheme }
+export interface BottomPanelProps {
+  sessionId: string
+  cwd: string
+  visible: boolean
+  colorScheme: WorkbenchColorScheme
+  onOpenFile?(path: string, line: number, column: number): void
+}
 export interface BottomPanelContribution { id: string; title: string; component: ComponentType<BottomPanelProps> }
 export interface WorkbenchCommand { id: string; run(): void }
 export interface WorkbenchSnapshot { visible: boolean; view: WorkbenchView; bottomPanel?: string }

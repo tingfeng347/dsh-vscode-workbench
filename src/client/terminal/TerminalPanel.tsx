@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import { Icon } from '../ui/Icon.tsx'
 import type { BottomPanelProps } from '../workbench/service.ts'
+import { terminalLinkProvider } from './fileLocations.ts'
 import { terminalIssue, type TerminalWorkspaceController } from './terminal.ts'
 
 // VS Code Light+ ANSI palette: the default xterm colors (e.g. yellow #e5e510) vanish on a light background.
@@ -13,7 +14,8 @@ function terminalTheme(colorScheme: BottomPanelProps['colorScheme']) {
     : { background: '#ffffff', foreground: '#1d2025', cursor: '#4b515b', selectionBackground: '#add6ff', selectionForeground: '#1d2025', ...LIGHT_ANSI }
 }
 
-function XtermView({ workspace, id, colorScheme }: { workspace: TerminalWorkspaceController; id: string; colorScheme: BottomPanelProps['colorScheme'] }) {
+type TerminalActions = Pick<BottomPanelProps, 'colorScheme' | 'cwd' | 'onOpenFile'>
+function XtermView({ workspace, id, colorScheme, cwd, onOpenFile }: TerminalActions & { workspace: TerminalWorkspaceController; id: string }) {
   const model = workspace.view(id)
   const state = useSyncExternalStore(model.state.subscribe, model.state.getSnapshot)
   const root = useRef<HTMLDivElement>(null)
@@ -54,6 +56,12 @@ function XtermView({ workspace, id, colorScheme }: { workspace: TerminalWorkspac
     observer.observe(root.current)
     return () => { root.current?.removeEventListener('contextmenu', contextmenu, true); observer.disconnect(); input.dispose(); terminal.dispose(); screen.current = undefined; fit.current = undefined }
   }, [model])
+  useLayoutEffect(() => {
+    const terminal = screen.current
+    if (!terminal || !onOpenFile) return
+    const provider = terminal.registerLinkProvider(terminalLinkProvider(terminal, cwd, onOpenFile))
+    return () => provider.dispose()
+  }, [model, cwd, onOpenFile])
   useEffect(() => {
     if (menu === undefined) return
     const close = () => setMenu(undefined)
@@ -102,7 +110,7 @@ function XtermView({ workspace, id, colorScheme }: { workspace: TerminalWorkspac
 }
 
 /** Keep the incumbent terminal layout while using the official process and stream models. */
-export function TerminalPanel({ workspace, colorScheme }: BottomPanelProps & { workspace: TerminalWorkspaceController }) {
+export function TerminalPanel({ workspace, colorScheme, cwd, onOpenFile }: BottomPanelProps & { workspace: TerminalWorkspaceController }) {
   const snapshot = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot)
   const closeFailures = useSyncExternalStore(workspace.closeFailures.subscribe, workspace.closeFailures.getSnapshot)
   const [active, setActive] = useState<string>()
@@ -134,7 +142,7 @@ export function TerminalPanel({ workspace, colorScheme }: BottomPanelProps & { w
     <div className="dvw-terminal-main">
       {snapshot.error !== undefined && <div className="dvw-terminal-error">{snapshot.error}</div>}
       {closeFailures.map(failure => <div className="dvw-terminal-notice" role="alert" key={failure.id}><span>终端“{failure.title}”未能关闭：{failure.message}</span><button onClick={() => workspace.retryClose(failure.id)}>重试关闭</button></div>)}
-      <div className="dvw-terminal-panes" data-split={shown.length > 1 || undefined}>{shown.map(id => <XtermView key={id} workspace={workspace} id={id} colorScheme={colorScheme} />)}</div>
+      <div className="dvw-terminal-panes" data-split={shown.length > 1 || undefined}>{shown.map(id => <XtermView key={id} workspace={workspace} id={id} colorScheme={colorScheme} cwd={cwd} onOpenFile={onOpenFile} />)}</div>
     </div>
     <div className="dvw-terminal-resizer" role="separator" aria-label="终端列表宽度" aria-orientation="vertical" onPointerDown={event => {
       if (event.button !== 0) return

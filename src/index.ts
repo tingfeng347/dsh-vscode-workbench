@@ -25,7 +25,7 @@ import { WorkspaceSite } from './host/site.ts'
 import type { GitStatus, SearchFileEdits, SearchRequest } from './shared/types.ts'
 import { watchIgnore, workspaceWatchIgnores } from './host/watch/watch-ignore.ts'
 import { isStaleManifest } from './shared/workspace-watch.ts'
-import { createWorkspaceWatcher } from './host/watch/workspace-watch-host.ts'
+import { closeChokidarSafely, createWorkspaceWatcher, POLLING_WATCH_OPTIONS, shouldUsePolling } from './host/watch/workspace-watch-host.ts'
 import { connectSsh, disconnectSsh, getLiveSshConnection, liveSshConnections, listSshHosts, shellQuote, sshEnvironment, sshGit, sshCreateEntry, sshDeleteEntry, sshRenameEntry, sshUploadFile, sshListFiles, sshOpenFileDownload, sshOpenFilePreview, sshReadDocument, sshReadPreviewFile, sshReplaceSearchResults, sshSaveDocument, sshSearchWorkspace, sshStatus, sshTargetArguments, switchSshWorkspace } from './host/ssh/ssh.ts'
 import { SshChat, type ChatServices } from './host/ssh/ssh-chat.ts'
 import { readBinaryBody, readBody, send, sendError, stringField, authorize, WorkbenchError } from './host/wire.ts'
@@ -703,8 +703,10 @@ export function apply(ctx: HostContext): void {
           if (watcher === undefined) { pendingManifest = { version, paths: list }; return }
           appliedVersion = version
           clearTimeout(legacyTimer)
-          void legacy?.close()
-          legacy = undefined
+          if (legacy !== undefined) {
+            void closeChokidarSafely(legacy)
+            legacy = undefined
+          }
           // The reply is sent only after the watch is armed, so the client's re-read cannot race it.
           void watcher.apply({ version, paths: list }).then(result => {
             send({ type: 'files.ready', version: result.version, added: result.added, paths: result.watching, skipped: result.skipped })
@@ -725,14 +727,16 @@ export function apply(ctx: HostContext): void {
           if (appliedVersion >= 0) return
           void workspaceWatchIgnores(workspace).then(extra => {
             if (ws.readyState !== WebSocket.OPEN || appliedVersion >= 0) return
-            const instance = legacy = chokidar.watch(workspace, {
+            const instance = legacy = chokidar.watch([], {
               ignoreInitial: true, ignored: watchIgnore(workspace, extra),
               awaitWriteFinish: { stabilityThreshold: 100, pollInterval: 50 },
+              ...(shouldUsePolling(workspace) ? POLLING_WATCH_OPTIONS : {}),
             })
             instance.on('all', (_event, path) => {
               flush((isAbsolute(path) ? relative(workspace, path) : path).split(sep).join('/'))
             })
-            instance.on('error', () => { void instance.close() })
+            instance.on('error', () => { void closeChokidarSafely(instance) })
+            void instance.add(workspace)
           }).catch(error => { send({ type: 'files.watch-error', message: String(error) }) })
         }, 1500)
         ws.on('message', data => {
@@ -747,7 +751,10 @@ export function apply(ctx: HostContext): void {
           clearTimeout(timer)
           clearTimeout(legacyTimer)
           void watcher?.close()
-          void legacy?.close()
+          if (legacy !== undefined) {
+            void closeChokidarSafely(legacy)
+            legacy = undefined
+          }
         })
       })
     },

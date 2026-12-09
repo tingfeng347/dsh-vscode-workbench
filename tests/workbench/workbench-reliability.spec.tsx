@@ -1445,6 +1445,36 @@ it('shows one shared graph and switches it between repositories', async () => {
   expect(logRequests.at(-1)?.repository).toBe('modules/child')
 })
 
+it('resizes the shared graph in multi-repository mode and hides the divider while collapsed', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+  try {
+    await setupMultipleRepositories()
+    const handle = () => document.querySelector<HTMLElement>('.dvw-scm-resizer')
+    const position = () => handle()?.getAttribute('aria-valuenow')
+    const pointer = (type: string, clientY: number) => new MouseEvent(type, { bubbles: true, button: 0, clientY })
+    expect(handle()).not.toBeNull()
+    expect(position()).toBe('300')
+    expect(document.querySelector('.dvw-scm-panes > .dvw-scm-repository-panels')).not.toBeNull()
+    expect(document.querySelector('.dvw-scm-panes > .dvw-scm-shared-graph-host')).not.toBeNull()
+    await act(async () => {
+      handle()!.dispatchEvent(pointer('pointerdown', 300))
+      window.dispatchEvent(pointer('pointermove', 220))
+    })
+    expect(position()).toBe('220')
+    await act(async () => { window.dispatchEvent(pointer('pointerup', 220)) })
+    expect(localStorage.getItem('dvw:scm-changes-fraction')).toBe(String(220 / 600))
+    const graphToggle = document.querySelector<HTMLButtonElement>('.dvw-scm-shared-graph-host .dvw-group-toggle')!
+    await act(async () => { graphToggle.click() })
+    expect(handle()).toBeNull()
+    expect(document.querySelector('.dvw-graph-list')).toBeNull()
+    await act(async () => { graphToggle.click() })
+    expect(position()).toBe('220')
+    expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
+  } finally {
+    height.mockRestore()
+  }
+})
+
 function graphCommits(prefix: string, count: number, skip = 0): GitCommit[] {
   return Array.from({ length: count }, (_, index) => ({
     hash: `${prefix}-${skip + index}`, parents: index + 1 < count ? [`${prefix}-${skip + index + 1}`] : [],

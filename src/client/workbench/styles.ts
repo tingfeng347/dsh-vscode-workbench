@@ -347,6 +347,10 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-panes>section[data-expanded=false]{flex:none}
 .dvw-scm-panes>.dvw-graph{margin:0;padding:0;border-top:1px solid var(--dvw-border)}
 .dvw-scm-panes[data-split=true]>.dvw-scm-changes{flex:0 0 var(--dvw-scm-changes-height,50%)}
+.dvw-scm-panes[data-split=true]>.dvw-scm-repository-panels{flex:0 0 var(--dvw-scm-changes-height,50%)}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host{flex:1 1 0;border-top:0}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host>.dvw-graph{flex:1 1 0}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host .dvw-graph-list{flex:1 1 0;max-height:none}
 .dvw-scm-panes[data-split=true]>.dvw-graph{border-top:0}
 .dvw-scm-resizer{position:relative;z-index:6;flex:0 0 6px;margin-block:-3px;cursor:ns-resize;touch-action:none}
 .dvw-scm-resizer::after{content:"";position:absolute;inset:2px 0 auto;height:1px;background:var(--dvw-border);pointer-events:none}

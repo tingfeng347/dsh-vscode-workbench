@@ -186,7 +186,7 @@ export { resizedPanelWidth } from './PanelResizer.tsx'
 
 const SCM_SPLIT_KEY = 'dvw:scm-changes-fraction'
 
-function ScmPanes({ split, stacked, children: [changes, graph] }: { split: boolean; stacked?: boolean; children: [ReactNode, ReactNode] }) {
+function ScmPanes({ split, stacked, hidden, children: [changes, graph] }: { split: boolean; stacked?: boolean; hidden?: boolean; children: [ReactNode, ReactNode] }) {
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [fraction, setFraction] = useState(() => {
@@ -212,7 +212,7 @@ function ScmPanes({ split, stacked, children: [changes, graph] }: { split: boole
     try { localStorage.setItem(SCM_SPLIT_KEY, String(next)) } catch { /* Browser privacy settings may deny storage. */ }
   }
 
-  return <div ref={ref} className="dvw-scm-panes" data-split={split} data-stacked={stacked || undefined} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
+  return <div ref={ref} className="dvw-scm-panes" hidden={hidden} data-split={split} data-stacked={stacked || undefined} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
     {changes}
     {split && height > 0 && <PanelResizer className="dvw-scm-resizer" label="拖动调整更改和图表的高度" orientation="horizontal"
       size={changesHeight} min={min} max={max} defaultSize={resizedPanelWidth(height / 2, 0, 0, 1, min, max)} direction={1} onResize={resize}/>}
@@ -988,6 +988,7 @@ function Git(props: GitPanelProps & {
   section?: 'all' | 'changes' | 'graph'
   graphRepositories?: GitRepository[]
   onSelectGraphRepository?(path: string): void
+  onGraphExpandedChange?(expanded: boolean): void
   message: string
   updateMessage(update: (previous: string) => string): void
   onDiscover(): Promise<void>
@@ -1024,6 +1025,7 @@ function Git(props: GitPanelProps & {
     props.onDiff(scopedKey, diff, title, sourcePath && workspacePathFor(sourcePath), preview && { ...preview, repository: repositoryPath })
   }
   const [commits,setCommits]=useState<GitCommit[]>([]); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:section==='graph'||!props.multipleRepositories});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
+  useEffect(()=>{if(section==='graph')props.onGraphExpandedChange?.(expanded.graph)},[expanded.graph,props.onGraphExpandedChange,section])
   const [branchMenuLocation, setBranchMenuLocation] = useState<'panel' | 'status'>('panel')
   const generation = useRef<AbortController>()
   useEffect(() => () => generation.current?.abort(), [])
@@ -1253,6 +1255,7 @@ const ExplorerView = memo(Explorer)
 const GitView = memo(function GitView(props: GitPanelProps) {
   const [repositories, setRepositories] = useState<GitRepository[]>()
   const [selected, setSelected] = useState<string>()
+  const [sharedGraphExpanded, setSharedGraphExpanded] = useState(true)
   const [discoveryError, setDiscoveryError] = useState<string>()
   const discovery = useRef<AbortController>()
   const [drafts, setDrafts] = useState(() => new Map<string, string>())
@@ -1298,22 +1301,25 @@ const GitView = memo(function GitView(props: GitPanelProps) {
       {discoveryError && <div className="dvw-error" role="alert">{discoveryError}</div>}
       {repositories?.length === 0 && <div className="dvw-message">当前工作区没有 Git 仓库。</div>}
     </>}
-    {repositories !== undefined && repositories.length > 1 ? <>
-      <div className="dvw-scm-repository-panels" hidden={!props.visible}>
-        {repositories.map(row => <section className="dvw-scm-repository" key={row.path} data-repository={row.path}
-          data-active={row.path === repository?.path} aria-label={`Git 仓库：${row.name}（${row.path}）`}
-          onPointerDownCapture={()=>setSelected(row.path)} onFocusCapture={()=>setSelected(row.path)}>
-          <Git {...props} repository={row} multipleRepositories section="changes"
-            statusSlot={row.path===repository?.path?props.statusSlot:null}
-            message={drafts.get(row.path)??''} updateMessage={update=>updateMessage(row.path,update)} onDiscover={discover}/>
-        </section>)}
-      </div>
-      <div className="dvw-scm-shared-graph-host" hidden={!props.visible}>
-        <Git {...props} key={`graph:${repository?.path}`} repository={repository} multipleRepositories section="graph"
-          visible={props.visible} statusSlot={null} graphRepositories={repositories}
-          onSelectGraphRepository={setSelected} message="" updateMessage={()=>{}} onDiscover={discover}/>
-      </div>
-    </> : repositories?.length !== 0 && <Git {...props} key={draftKey} section="all"
+    {repositories !== undefined && repositories.length > 1 ? (
+      <ScmPanes split={sharedGraphExpanded} hidden={!props.visible}>
+        <div className="dvw-scm-repository-panels">
+          {repositories.map(row => <section className="dvw-scm-repository" key={row.path} data-repository={row.path}
+            data-active={row.path === repository?.path} aria-label={`Git 仓库：${row.name}（${row.path}）`}
+            onPointerDownCapture={()=>setSelected(row.path)} onFocusCapture={()=>setSelected(row.path)}>
+            <Git {...props} repository={row} multipleRepositories section="changes"
+              statusSlot={row.path===repository?.path?props.statusSlot:null}
+              message={drafts.get(row.path)??''} updateMessage={update=>updateMessage(row.path,update)} onDiscover={discover}/>
+          </section>)}
+        </div>
+        <div className="dvw-scm-shared-graph-host">
+          <Git {...props} key={`graph:${repository?.path}`} repository={repository} multipleRepositories section="graph"
+            visible={props.visible} statusSlot={null} graphRepositories={repositories}
+            onSelectGraphRepository={setSelected} onGraphExpandedChange={setSharedGraphExpanded}
+            message="" updateMessage={()=>{}} onDiscover={discover}/>
+        </div>
+      </ScmPanes>
+    ) : repositories?.length !== 0 && <Git {...props} key={draftKey} section="all"
       visible={props.visible && (repositories !== undefined || discoveryError !== undefined)}
       repository={repository} message={drafts.get(draftKey) ?? ''} updateMessage={update=>updateMessage(draftKey,update)} onDiscover={discover}/>}
   </>

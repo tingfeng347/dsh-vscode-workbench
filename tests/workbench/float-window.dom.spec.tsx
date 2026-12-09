@@ -7,12 +7,14 @@ import { WorkbenchController } from '../../src/client/workbench/service.ts'
 import { settingsHost } from '../../src/client/settings/settingsHost.ts'
 import type { DshConversationMenus } from '../../src/client/dsh/DshConversationPanel.tsx'
 import { setConversationActionVisible } from '../../src/client/dsh/conversationActionVisibility.ts'
+import { NativeConversation } from '../../src/client/dsh/nativeConversation.ts'
 
 const modelMarkers = vi.hoisted(() => vi.fn((): unknown[] => []))
 
 vi.mock('../../src/client/editor/MonacoEditor.tsx', () => ({
   MonacoEditor: () => null,
   MonacoDiffEditor: () => null,
+  isMacPlatform: () => false,
   preloadMonaco: () => {},
   retainEditorModels: () => {},
   loadMonaco: () => Promise.resolve({ editor: { getModelMarkers: modelMarkers, registerEditorOpener: () => ({ dispose() {} }) } }),
@@ -38,7 +40,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void, overrides: Pick<Parameters<typeof Workbench>[0], 'rightSidebar' | 'browser' | 'conversationMenus'> = {}): Promise<WorkbenchController> {
+async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void, overrides: Pick<Parameters<typeof Workbench>[0], 'rightSidebar' | 'browser' | 'conversationMenus' | 'nativeConversation'> = {}): Promise<WorkbenchController> {
   setConversationActionVisible('conversation-placement', false)
   setConversationActionVisible('close-conversation-bar', false)
   setConversationActionVisible('open-native-sidebar', false)
@@ -616,6 +618,96 @@ it('opens the official sidebar from the conversation menu and keeps it open on r
   await act(async () => menu!.resolve({ sessionId: 's' }).find(item => item.id === 'open-native-sidebar')!.run())
   expect(document.querySelector('[data-act-id="native-sidebar"]')?.getAttribute('aria-expanded')).toBe('true')
   expect(menu!.resolve({ sessionId: 'other' })).toEqual([])
+})
+
+it('keeps the workbench conversation in place when a native dock is shown without a manual request', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => undefined,
+    closeIn: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  await mount(undefined, undefined, { rightSidebar: sidebar, nativeConversation })
+  const nativeToggle = document.querySelector<HTMLButtonElement>('[data-act-id="native-sidebar"]')!
+  await act(async () => nativeToggle.click())
+  expect(nativeToggle.getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    await act(async () => {})
+    expect(nativeToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  } finally {
+    release()
+  }
+})
+
+it('closes only the workbench conversation from its own menu', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const closeIn = vi.fn()
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    closeIn,
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  let menu: Parameters<DshConversationMenus['register']>[0] | undefined
+  await mount(undefined, undefined, {
+    rightSidebar: sidebar,
+    nativeConversation,
+    conversationMenus: { register: value => { menu = value; return () => {} } },
+  })
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    const close = menu!.resolve({ sessionId: 's' }).find(item => item.id === 'close-conversation-bar')!
+    await act(async () => close.run())
+    expect(closeIn).not.toHaveBeenCalled()
+    expect(surface.isConnected).toBe(true)
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBeUndefined()
+  } finally {
+    release()
+  }
+})
+
+it('closes only the native conversation from the sidebar header action', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const closeIn = vi.fn()
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    closeIn,
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  await mount(undefined, undefined, { rightSidebar: sidebar, nativeConversation })
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('dvw-workbench-conversation-action', {
+        detail: { sessionId: 's', action: 'close-sidebar' },
+      }))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(closeIn).toHaveBeenCalledWith('s', 'conversation')
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  } finally {
+    release()
+  }
 })
 
 it('cancels a pending official browser open when the selected Session changes', async () => {

@@ -1461,39 +1461,62 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const useConversationSidebar=useNativeConversationAvailable(nativeConversation)
   const sidebarConversation=useNativeConversation(nativeConversation, sessionId)
   const sidebarConversationShown=useConversationSidebar&&sidebarConversation!==undefined&&!dshTabActive
-  const [conversationRequest,setConversationRequest]=useState<{sessionId: string}>()
+    &&(conversationRequest?.sessionId===sessionId||sidebarConversation.floating)
+  useEffect(()=>{
+    const request=(event:Event)=>{
+      const detail=(event as CustomEvent<{sessionId:string}>).detail
+      if(detail?.sessionId!==undefined)setConversationRequest({sessionId:detail.sessionId,settled:false})
+    }
+    window.addEventListener('dvw-workbench-native-conversation-request',request)
+    return()=>window.removeEventListener('dvw-workbench-native-conversation-request',request)
+  },[])
   const conversationFocus=useRef<{ sessionId: string; target: 'editor' | 'sidebar' }>()
   const presentNativeSidebar=nativeSidebar.present
   useLayoutEffect(()=>{
-    if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating)presentNativeSidebar()
-  },[snapshot.visible,sidebarConversationShown,sidebarConversation,presentNativeSidebar])
+  const [conversationRequest,setConversationRequest]=useState<{sessionId: string; settled: boolean}>()
+    if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating
+      &&conversationRequest?.sessionId===sessionId)presentNativeSidebar()
+  },[snapshot.visible,sidebarConversationShown,sidebarConversation,presentNativeSidebar,conversationRequest,sessionId])
   useEffect(()=>{
     if(!useConversationSidebar||!snapshot.visible||sessionId===undefined||dshTabActive||!nativeSidebar.ready)return
     try{
-      if(conversationRequest?.sessionId===sessionId){
-        setConversationRequest(undefined)
+      if(conversationRequest?.sessionId===sessionId&&!conversationRequest.settled&&sidebarConversation!==undefined
+        &&(sidebarConversation.floating||nativeSidebar.shown)){
         nativeConversation?.open(sessionId)
       }
     }catch(error){setError(error instanceof Error?error.message:String(error))}
-  },[useConversationSidebar,snapshot.visible,sessionId,dshTabActive,nativeSidebar.ready,nativeSidebar.shown,conversationRequest,nativeConversation])
+  },[useConversationSidebar,snapshot.visible,sessionId,dshTabActive,nativeSidebar.ready,nativeSidebar.shown,conversationRequest,sidebarConversation,nativeConversation])
   useEffect(()=>{
     setConversationRequest(request=>request?.sessionId===sessionId&&snapshot.visible?request:undefined)
+        setConversationRequest(current=>current?.sessionId===sessionId?{...current,settled:true}:current)
   },[sessionId,snapshot.visible])
   useEffect(()=>writeOpenMode(openMode),[openMode])
   const overlayRef=useRef<HTMLDivElement>(null)
   const [floatFullscreen,setFloatFullscreen]=useState(false)
   const ownsFullscreen=useRef(false)
   const [viewport,setViewport]=useState(viewportSize)
+  useEffect(()=>{
+    if(!conversationRequest?.settled||sidebarConversation?.floating||nativeSidebar.shown)return
+    // Focusing a sidebar tab can briefly replace its host column. Keep the
+    // requested conversation authoritative until the dock has had time to settle.
+    const timer=window.setTimeout(()=>setConversationRequest(current=>
+      current?.sessionId===sessionId&&current?.settled?undefined:current),400)
+    return()=>window.clearTimeout(timer)
+  },[conversationRequest,nativeSidebar.shown,sidebarConversation?.floating])
   const [floatRect,setFloatRect]=useState<FloatRect>(()=>readFloatRect(storedValue(FLOAT_RECT_KEY),viewportSize(),dshTitlebarHeight()))
   const [floatMax,setFloatMax]=useState(()=>readFloatMax(storedValue(FLOAT_MAX_KEY)))
   const editorHasContent=groups.some(group=>group.tabs.length>0)||dockedConversation!==undefined||dshPanelId!==undefined||snapshot.bottomPanel!==undefined
   const nativeLayout=fitNativeSidebarLayout({
     viewportWidth:floating&&!floatMax&&!floatFullscreen?floatRect.width-2:viewport.width,
     dockWidth:floating?0:nativeSidebar.width,sideWidth,chatWidth,minChatWidth:DSH_CHAT_MIN_WIDTH,
-    chatVisible:!sidebarConversationShown&&chatVisible&&!dshTabActive&&dockedConversation===undefined,
+    chatVisible:chatVisible&&!dshTabActive&&dockedConversation===undefined,
     sideVisible:primarySideVisible,editorVisible:editorHasContent,
   })
-  const chatSuppressedBySidebar=!sidebarConversationShown&&nativeSidebar.shown&&(nativeSidebar.fullscreen||floating||!nativeLayout.chatFits)
+  // A native dock without enough room should replace the resident conversation
+  // only on the legacy fallback path. Closing the dock here also destroys the
+  // native conversation surface that `showConversation` is about to request.
+  const chatSuppressedBySidebar=!useConversationSidebar&&!sidebarConversationShown&&nativeSidebar.shown
+    &&(nativeSidebar.fullscreen||floating||!nativeLayout.chatFits)
   const sideWidthLimit=Math.min(640,nativeLayout.sideLimit)
   const chatWidthLimit=nativeLayout.chatLimit
   const resizeSide = (width: number) => {
@@ -1608,12 +1631,12 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const leaveDshPanel=useCallback(()=>{const wasActive=dshTabActiveRef.current;setDshTabActive(false);if(wasActive)restoreConversationRef.current?.()},[])
   const conversationTabGroup = dockedConversation?.group
   const requestConversationSidebar=useCallback(()=>{
-    if(sessionId!==undefined)setConversationRequest({sessionId})
+    if(sessionId!==undefined)setConversationRequest({sessionId,settled:false})
   },[sessionId])
   const showConversation=useCallback(()=>{
     if(chatSuppressedBySidebar)dismissNativeSidebar()
     setDshTabActive(false)
-    setChatVisible(true)
+    if(!useConversationSidebar)setChatVisible(true)
     if (conversationTabGroup !== undefined) {
       focusGroup(conversationTabGroup)
       setConversationTab(tab => tab && { ...tab, active: true })
@@ -1622,11 +1645,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const toggleConversation=useCallback(()=>{
     if(dshTabActiveRef.current&&dshTabIdRef.current!==undefined||chatSuppressedBySidebar||conversationTabGroup!==undefined){
       showConversation()
-    }else if(sidebarConversationShown&&useConversationSidebar&&sessionId!==undefined){
-      nativeConversation?.close(sessionId)
-      setChatVisible(false)
     }else setChatVisible(value=>!value)
-  },[chatSuppressedBySidebar,conversationTabGroup,showConversation,useConversationSidebar,sessionId,sidebarConversationShown,nativeConversation])
+  },[chatSuppressedBySidebar,conversationTabGroup,showConversation])
   const removeConversationTab=useCallback(()=>{
     const group=groups.find(row=>row.id===conversationTabGroup)
     if(group!==undefined&&group.tabs.length===0&&groups.length>1){
@@ -2806,7 +2826,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const showingDshPanel=dshTabId!==undefined&&dshTabActive
   const closeDshPanel=()=>{setDshTabActive(false);setDshTabId(undefined);onCloseDshPanel?.()}
   const openFromView=openPath
-  const chatShown=!sidebarConversationShown&&chatVisible&&!showingDshPanel&&!chatSuppressedBySidebar&&dockedConversation===undefined
+  const chatShown=chatVisible&&!showingDshPanel&&!chatSuppressedBySidebar&&dockedConversation===undefined
   const conversationEditorShown=dockedConversation?.active===true&&(!showingDshPanel||dockedConversation.group!==focusedId)
   const residentConversationShown=chatShown||conversationEditorShown
   const conversationShown=residentConversationShown||sidebarConversationShown
@@ -2825,7 +2845,6 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       }else{
         conversationFocus.current=undefined
         setConversationRequest(undefined)
-        nativeConversation?.close(sessionId)
       }
     }else if(showSidebar&&chatSuppressedBySidebar)dismissNativeSidebar()
   }
@@ -2933,6 +2952,10 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       // Inside the body: insert into this group at the position the pointer implies.
       setPaneDrop(undefined)
       const marks = [...pane.querySelectorAll<HTMLElement>('[data-tab-path]')]
+    else if(detail.action==='close-sidebar'){
+      setConversationRequest(undefined)
+      nativeConversation?.close(sessionId)
+    }
       const index = marks.filter(mark => { const box = mark.getBoundingClientRect(); return event.clientX > box.left + box.width / 2 }).length
       if (tabDrop?.group !== group || tabDrop.index !== index) setTabDrop({ group, index })
       return
@@ -3139,7 +3162,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     {dshTabId!==undefined&&<DshPanelPage panelId={dshTabId} active={showingDshPanel&&!floatSurfacePaused} floating={floating}/>}
     <DshConversationPanel editor={conversationEditorShown} visible={residentConversationShown&&!floatSurfacePaused} width={nativeLayout.chatWidth} statusHeight={statusVisible?30:6} floating={floating} onRootChange={setConversationRoot}/>
     <DshConversationTheme visible={residentConversationShown} colorScheme={colorScheme} followDsh={false}/>
-    {sessionId !== undefined && <SshChatTarget key={sessionId} conversationRoot={activeConversationRoot} sessionId={sessionId} visible={conversationShown && !floatSurfacePaused} status={sshChatStatus} localName={workspace?.name}
+    {sessionId !== undefined && <SshChatTarget key={sessionId} conversationRoot={activeConversationRoot??null} sessionId={sessionId} visible={conversationShown && !floatSurfacePaused} status={sshChatStatus} localName={workspace?.name}
       onSelect={selectSshChat} onOpenSsh={() => { setPrimarySideVisible(true); service.show('ssh') }}/>}
     <DshReviewActions conversationRoot={activeConversationRoot} visible={conversationShown&&reviewEnabled} files={reviewFiles} count={reviewSnapshot.changes.length} disabled={reviewSnapshot.busy||reviewSnapshot.working} onOpen={path=>void openPath(path)} onAcceptAll={keepAllReview} onRejectAll={()=>void rejectAllReview()}/>
     {chatShown&&<aside className="dvw-chat"><PanelResizer className="dvw-chat-resizer" label="拖动调整 DSH 对话栏宽度" size={nativeLayout.chatWidth} min={Math.min(DSH_CHAT_MIN_WIDTH,chatWidthLimit)} max={chatWidthLimit} defaultSize={DSH_CHAT_DEFAULT_WIDTH} direction={-1} hideBelow={200} onHide={()=>setChatVisible(false)} onResize={resizeChat}/>{!floating&&<header className="dvw-chat-head"><span><DshMark/> DSH</span><button className="dvw-icon" title="关闭 DSH 对话栏" onClick={()=>setChatVisible(false)}><Icon name="close"/></button></header>}<div className="dvw-chat-body"/></aside>}

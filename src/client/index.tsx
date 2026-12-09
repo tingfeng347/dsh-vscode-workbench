@@ -33,26 +33,28 @@ import type { DshNavigation } from './dsh/dshNavigation.ts'
 import { installDshChangedFilesOpenInterceptor, installGeneratedFileOpenInterceptor } from './dsh/generatedFileLinks.ts'
 import { CONVERSATION_CLOSE_ICON, CONVERSATION_OPEN_ICON, CONVERSATION_VIEW_SETTINGS_ICON, NATIVE_SIDEBAR_OPEN_ICON, DshConversationCloseIcon, DshConversationOpenIcon, DshConversationViewsIcon, DshNativeSidebarOpenIcon, type DshConversationMenus } from './dsh/DshConversationPanel.tsx'
 import { NativeConversation, NATIVE_CONVERSATION_FACTORY, NATIVE_CONVERSATION_KIND, NATIVE_CONVERSATION_PROVIDER, useNativeConversation } from './dsh/nativeConversation.ts'
+import { ConversationSurface, EmbeddedConversation } from './dsh/ConversationSurface.tsx'
 import { ConversationViewPins } from './dsh/conversationViewPins.tsx'
 import { DshMark } from './ui/DshMark.tsx'
 import { SidebarConversationHeader } from './dsh/SidebarConversationHeader.tsx'
 import { ConversationActionVisibilitySettings } from './dsh/ConversationActionVisibilitySettings.tsx'
 import { getConversationActionVisibility, subscribeConversationActionVisibility, visibleConversationToolbarActions } from './dsh/conversationActionVisibility.ts'
+import { createConversationReferenceInput } from './dsh/conversationReferenceInput.ts'
 import type { ConversationSessionHeaderInjected, ConversationStore } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 export type { BottomPanelContribution, BottomPanelProps, VscodeWorkbench, WorkbenchCommand, WorkbenchSnapshot, WorkbenchView } from './workbench/service.ts'
 
 declare module '@deepseek-ai/cordis' { interface Context { vscodeWorkbench: VscodeWorkbench } }
-const Overlay = ({ service, browser, rightSidebar, nativeConversation, conversationMenus, useSessions, usePanelInfo, navigation, openDshPanel, restoreConversation, closeDshPanel, openSettings }: PropsRuntime<'shell.overlay'> & { rightSidebar: ISidebarRight; nativeConversation: NativeConversation; conversationMenus?: DshConversationMenus; service: VscodeWorkbench; browser: NativeBrowser; navigation: DshNavigation; openDshPanel(panelId: string): void; restoreConversation(): void; closeDshPanel(): void; openSettings(): void }) => {
+const WORKBENCH_PANEL_ID = 'vscode-workbench' as MainPanelId
+
+const Overlay = ({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, useSessions, usePanelInfo, navigation, openDshPanel, restoreConversation, closeDshPanel, openSettings }: PropsRuntime<'shell.overlay'> & { rightSidebar: ISidebarRight; nativeConversation: NativeConversation; nativeConversationInput: ReturnType<typeof createConversationReferenceInput>; conversationMenus?: DshConversationMenus; service: VscodeWorkbench; browser: NativeBrowser; navigation: DshNavigation; openDshPanel(panelId: string): void; restoreConversation(): void; closeDshPanel(): void; openSettings(): void }) => {
   const session = useSessions(mainViewSession)
   const cwd = session?.projectionValues?.workingDirectory ?? session?.cwd
   const activePanelId = usePanelInfo(info => info.activePanelId)
   // DSH's own panel entry is not a page; every other global panel is shown inside the workbench.
   const dshPanelId = activePanelId === null || activePanelId === WORKBENCH_PANEL_ID ? undefined : activePanelId
-  return <Workbench key={cwd ?? 'no-workspace'} service={service} browser={browser} rightSidebar={rightSidebar} nativeConversation={nativeConversation} conversationMenus={conversationMenus} sessionId={session?.id} cwd={cwd} navigation={navigation} dshPanelId={dshPanelId} onOpenDshPanel={openDshPanel} onRestoreConversation={restoreConversation} onCloseDshPanel={closeDshPanel} openSettings={openSettings}/>
+  return <Workbench key={cwd ?? 'no-workspace'} service={service} browser={browser} rightSidebar={rightSidebar} nativeConversation={nativeConversation} nativeConversationInput={nativeConversationInput} conversationMenus={conversationMenus} sessionId={session?.id} cwd={cwd} navigation={navigation} dshPanelId={dshPanelId} onOpenDshPanel={openDshPanel} onRestoreConversation={restoreConversation} onCloseDshPanel={closeDshPanel} openSettings={openSettings}/>
 }
-
-const WORKBENCH_PANEL_ID = 'vscode-workbench' as MainPanelId
 
 interface ConversationToolbarServices {
   service: VscodeWorkbench
@@ -68,25 +70,12 @@ interface ConversationHeaderInjectedProps {
   setPinned: (id: string, pinned: boolean) => void
 }
 
-const EmbeddedConversation = createContext<{ sessionId: string; token: symbol } | undefined>(undefined)
-
 /** The official composer owns one Lexical editor per session, with one DOM root and draft writer. */
-function ConversationFrame({ children, useSessions, nativeConversation }:
+export function ConversationFrame({ children, useSessions, nativeConversation }:
   PropsRuntime<'conversation.hero.frame'> & { children: ReactNode; nativeConversation: NativeConversation }) {
   const embedded = useContext(EmbeddedConversation)
   const mainSession = useSessions(state => mainViewSession(state)?.id)
-  const sessionId = embedded?.sessionId ?? mainSession
-  const nativeSurface = useNativeConversation(nativeConversation, sessionId)
-  const active = embedded === undefined || embedded.token === nativeSurface?.token
-  const scrollport = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    if (embedded !== undefined && active && sessionId !== undefined && scrollport.current !== null) return nativeConversation.trackScroll(sessionId, scrollport.current)
-  }, [active, embedded, nativeConversation, sessionId])
-
-  if (!isValidElement(children) || !Object.hasOwn(children.props, 'data-conversation-scroll')) return active ? children : null
-  const body = children as ReactElement<{ children?: ReactNode; ref?: typeof scrollport }>
-  // Keep the host's scroll element while the session view and composer change owners together.
-  return cloneElement(body, { ref: scrollport }, active ? body.props.children : null)
+  return <ConversationSurface sessionId={embedded?.sessionId ?? mainSession ?? ''} nativeConversation={nativeConversation}>{children}</ConversationSurface>
 }
 
 function ConversationHeaderUtilities({ sessionId, service, nativeConversation }: ConversationToolbarServices & Partial<ConversationHeaderInjectedProps> & { sessionId: string }) {
@@ -110,7 +99,7 @@ function ConversationHeaderUtilities({ sessionId, service, nativeConversation }:
   </>
 }
 
-function ConversationSidebarTab({ sessionId, useTabInfo, useSession, useSessions, useConversation, useStore, renderFactorySlot, useConversationViews, useEntryPins, useEntryActions, selectView, setPinned, ...services }:
+export function ConversationSidebarTab({ sessionId, useTabInfo, useSession, useSessions, useConversation, useStore, renderFactorySlot, useConversationViews, useEntryPins, useEntryActions, selectView, setPinned, ...services }:
   PropsRuntime<'sidebar.right.pane.tab'> & PropsRenderFactories & PropsStore<ConversationStore> & ConversationToolbarServices & ConversationHeaderInjectedProps) {
   const { tab, panel } = useTabInfo()
   const root = useRef<HTMLDivElement>(null)
@@ -134,12 +123,12 @@ function ConversationSidebarTab({ sessionId, useTabInfo, useSession, useSessions
   const phase = hero ? 'hero' : blank && openState === 'loading' ? 'settling' : 'active'
 
   return <div ref={root} className="dvw-native-conversation" data-dvw-native-conversation={tab.visible ? 'visible' : 'hidden'}>
-    <EmbeddedConversation.Provider value={owner.current}>
+    {tab.visible && <EmbeddedConversation.Provider value={owner.current}>
       {!hero && <SidebarConversationHeader sessionId={sessionId} title={title} activeView={activeView} useConversationViews={useConversationViews} useEntryPins={useEntryPins} useEntryActions={useEntryActions} selectView={selectView} setPinned={setPinned}/>}
       {renderFactorySlot(NATIVE_CONVERSATION_FACTORY, { variant: 'embedded', phase, hero }, {
         fallback: <div className="dvw-message">当前 Harness 版本无法加载对话正文。</div>,
       })}
-    </EmbeddedConversation.Provider>
+    </EmbeddedConversation.Provider>}
   </div>
 }
 
@@ -172,6 +161,7 @@ export function apply(ctx: ClientContext): void {
   const service = new WorkbenchController()
   const browser = new NativeBrowser(ctx)
   const nativeConversation = new NativeConversation(rightSidebar, ctx.slots)
+  const nativeConversationInput = createConversationReferenceInput(() => ctx.get('conversation'))
   const toolbarServices = (): ConversationToolbarServices => ({
     service,
     nativeConversation,
@@ -284,7 +274,7 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'dsh-vscode-workbench-overlay',
     inject: () => ({
-      service, browser, rightSidebar, nativeConversation, navigation, openDshPanel, restoreConversation, closeDshPanel, openSettings,
+      service, browser, rightSidebar, nativeConversation, nativeConversationInput, navigation, openDshPanel, restoreConversation, closeDshPanel, openSettings,
       conversationMenus: toolbarServices().menus,
     }),
   }, Overlay))

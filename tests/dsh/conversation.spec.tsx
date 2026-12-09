@@ -322,16 +322,22 @@ it('renders the sidebar session title and view tabs with a working overflow menu
   const root = createRoot(node)
   const onSelect = vi.fn()
   const setPinned = vi.fn()
+  const conversationAction = vi.fn()
   const unpinned: string[] = []
   const views = [
     { id: 'chat', label: '对话' }, { id: 'trajectory', label: '轨迹' },
     { id: 'context', label: '上下文' }, { id: 'files', label: '文件' }, { id: 'changes', label: '变更' }, { id: 'reviews', label: '审阅' },
   ]
+  window.addEventListener('dvw-workbench-conversation-action', conversationAction)
   try {
     await act(async () => root.render(<SidebarConversationHeader sessionId="session-1" title="问候 (1)" activeView="chat"
       useConversationViews={select => select(views)} useEntryPins={select => select(unpinned)} useEntryActions={select => select(true)} selectView={onSelect} setPinned={setPinned}/>))
     expect(node.textContent).toContain('问候 (1)')
     expect(node.textContent).toContain('标准模式')
+    await act(async () => node.querySelector<HTMLButtonElement>('[aria-label="关闭对话栏"]')!.click())
+    expect(conversationAction).toHaveBeenCalledWith(expect.objectContaining({
+      detail: { sessionId: 'session-1', action: 'close-sidebar' },
+    }))
     expect(node.querySelector('[role="tablist"]')?.textContent).toContain('轨迹')
     await act(async () => window.dispatchEvent(new CustomEvent(CONVERSATION_VIEW_SETTINGS_EVENT, { detail: { sessionId: 'session-1' } })))
     expect(node.querySelector('[role="dialog"][aria-label="设置显示的视图"]')).not.toBeNull()
@@ -357,5 +363,8 @@ it('renders the sidebar session title and view tabs with a working overflow menu
     expect(node.querySelector('[role="menu"]')?.textContent).toContain('轨迹')
     await act(async () => (node.querySelector('[role="menuitem"]') as HTMLButtonElement).click())
     expect(onSelect).toHaveBeenCalledWith('trajectory')
-  } finally { await act(async () => root.unmount()) }
+  } finally {
+    window.removeEventListener('dvw-workbench-conversation-action', conversationAction)
+    await act(async () => root.unmount())
+  }
 })

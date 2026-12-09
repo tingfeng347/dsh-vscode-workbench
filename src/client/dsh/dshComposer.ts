@@ -86,6 +86,80 @@ export function findDshComposer(root: Document | HTMLElement = document): HTMLEl
       input.closest('[hidden], [inert], [data-dvw-native-conversation="hidden"]') === null) ?? null
 }
 
+/**
+ * Mirror the shell-owned composer draft into another visible conversation.
+ * DSH's Lexical editor can bind one DOM root at a time, so the resident and
+ * native-sidebar panes need their rendered draft copied after shell writes.
+ */
+export function copyDshComposer(sourceRoot: HTMLElement, targetRoot: HTMLElement): boolean {
+  if (sourceRoot === targetRoot) return false
+  const source = findDshComposer(sourceRoot)
+  const target = findDshComposer(targetRoot)
+  if (source === null || target === null || source === target) return false
+  if (source instanceof HTMLTextAreaElement || target instanceof HTMLTextAreaElement) {
+    if (!(source instanceof HTMLTextAreaElement) || !(target instanceof HTMLTextAreaElement)) return false
+    target.value = source.value
+    return true
+  }
+  target.replaceChildren(...Array.from(source.childNodes, node => node.cloneNode(true)))
+  return true
+}
+
+interface SharedComposerEditor {
+  getRootElement(): HTMLElement | null
+  setRootElement(root: HTMLElement | null): void
+  registerUpdateListener(listener: () => void): () => void
+}
+
+function sharedComposerEditor(input: HTMLElement): SharedComposerEditor | null | undefined {
+  return (input as HTMLElement & { __lexicalEditor?: SharedComposerEditor | null }).__lexicalEditor
+}
+
+/**
+ * DSH owns one Lexical editor per session. Keep both visible composer faces in
+ * sync and transfer the real editor root to whichever face the user focuses.
+ */
+export function synchronizeDshComposerSurfaces(
+  conversationRoots: readonly (HTMLElement | null | undefined)[],
+): () => void {
+  const roots = conversationRoots.filter((root, index, all): root is HTMLElement =>
+    root instanceof HTMLElement && root.isConnected && all.indexOf(root) === index)
+  if (roots.length < 2) return () => {}
+  const composers = roots.map(root => findDshComposer(root)).filter((input): input is HTMLElement => input !== null)
+  if (composers.length < 2) return () => {}
+  const editor = composers.map(sharedComposerEditor).find((candidate): candidate is SharedComposerEditor =>
+    candidate !== undefined && candidate !== null)
+  if (editor === undefined) return () => {}
+
+  const mirror = () => {
+    const source = editor.getRootElement()
+    if (source === null) return
+    const sourceRoot = roots.find(root => root.contains(source))
+    if (sourceRoot === undefined) return
+    for (const target of roots) if (target !== sourceRoot) copyDshComposer(sourceRoot, target)
+  }
+  const transfer = (event: Event) => {
+    const input = event.currentTarget
+    if (!(input instanceof HTMLElement) || editor.getRootElement() === input) return
+    editor.setRootElement(input)
+    mirror()
+  }
+  const cleanups = composers.map(input => {
+    input.addEventListener('pointerdown', transfer, true)
+    input.addEventListener('focusin', transfer, true)
+    return () => {
+      input.removeEventListener('pointerdown', transfer, true)
+      input.removeEventListener('focusin', transfer, true)
+    }
+  })
+  const unsubscribe = editor.registerUpdateListener(mirror)
+  mirror()
+  return () => {
+    unsubscribe()
+    for (const cleanup of cleanups) cleanup()
+  }
+}
+
 function composerEditable(input: HTMLElement): boolean {
   if (input instanceof HTMLTextAreaElement) return !input.disabled && !input.readOnly
   return input.isContentEditable || input.getAttribute('contenteditable') === 'true'
@@ -94,6 +168,7 @@ function composerEditable(input: HTMLElement): boolean {
 function composerText(input: HTMLElement): string { return input instanceof HTMLTextAreaElement ? input.value : (input.textContent ?? '') }
 
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+const recentComposerReferences = new WeakMap<HTMLElement, Map<string, number>>()
 
 type SerializedNode = Record<string, unknown> & { type?: string; text?: string; children?: SerializedNode[] }
 type LexicalComposerElement = HTMLElement & {
@@ -110,6 +185,12 @@ function serializedHasContent(node: SerializedNode): boolean {
   if (node.type === 'reference-chip') return true
   if (typeof node.text === 'string' && node.text.trim() !== '') return true
   return node.children?.some(serializedHasContent) ?? false
+}
+
+function collectReferenceKeys(node: SerializedNode, keys = new Set<string>()): Set<string> {
+  if (node.type === 'reference-chip' && typeof node.ref === 'string') keys.add(node.ref)
+  for (const child of node.children ?? []) collectReferenceKeys(child, keys)
+  return keys
 }
 
 function textNode(text: string): SerializedNode {
@@ -136,6 +217,18 @@ function insertLexicalReferences(input: LexicalComposerElement, references: read
     paragraph.children = []
   }
   paragraph.children ??= []
+  const existingReferences = collectReferenceKeys(root)
+  const now = performance.now()
+  const recent = recentComposerReferences.get(input) ?? new Map<string, number>()
+  references = references.filter(reference => {
+    const insertedAt = recent.get(reference.ref)
+    if (existingReferences.has(reference.ref) || (insertedAt !== undefined && now - insertedAt < 250)) return false
+    existingReferences.add(reference.ref)
+    recent.set(reference.ref, now)
+    return true
+  })
+  if (recent.size > 0) recentComposerReferences.set(input, recent)
+  if (excerpt === undefined && references.length === 0) return true
   const children = paragraph.children
   const tail = children.at(-1)
   if (excerpt !== undefined) {

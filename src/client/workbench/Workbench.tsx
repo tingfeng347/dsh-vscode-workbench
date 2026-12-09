@@ -30,6 +30,7 @@ import { DshMark } from '../ui/DshMark.tsx'
 import { DshPanelPage } from '../dsh/DshPanelPage.tsx'
 import { fitNativeSidebarLayout, openNativeSidebarOnly, useNativeSidebar } from '../dsh/nativeSidebar.ts'
 import { useNativeConversation, useNativeConversationAvailable, type NativeConversation } from '../dsh/nativeConversation.ts'
+import type { ConversationReferenceInput } from '../dsh/conversationReferenceInput.ts'
 import type { ISidebarRight } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { createLeaf, dropPosition, dropPaneCount, MAX_PANES, paneAtPoint, paneCount, normalizeLayout, removeGroup, setRatio, splitForDrop, type PaneDropPosition, type PaneNode, type SplitDirection } from './panes.ts'
 import { PaneDropPreview } from './PaneDropPreview.tsx'
@@ -48,7 +49,7 @@ import { LspWorkspaceDocuments } from '../lsp/lspWorkspace.ts'
 import { terminalFileLocations } from '../terminal/fileLocations.ts'
 import { ProblemsPanel, type Problem } from '../lsp/ProblemsPanel.tsx'
 import { TS_INTELLISENSE_KEY, disposeTypeScriptProject, indexTypeScriptProject, refreshIndexedFiles, tsIntellisenseEnabled, typeScriptProjectStatus, projectModelPath, workspacePathFromModel } from '../editor/typescriptProject.ts'
-import { ADD_TO_DSH_SHORTCUT, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, type DshLineRange, type DshDraftInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
+import { ADD_TO_DSH_SHORTCUT, copyDshComposer, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, synchronizeDshComposerSurfaces, type DshLineRange, type DshDraftInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
 import { DocumentPreview, documentPreviewKind, type DocumentPreviewKind } from '../preview/documentPreview.tsx'
 import { ImagePreview } from '../preview/ImagePreview.tsx'
 import type { PreviewView } from '../preview/PreviewViewport.tsx'
@@ -118,6 +119,10 @@ interface CreatingEntry { kind: 'file' | 'directory'; directory: string; value: 
 
 export const DSH_CHAT_MIN_WIDTH = 440
 export const DSH_CHAT_DEFAULT_WIDTH = 440
+// Diff actions can be delivered by more than one retained workbench surface.
+// Keep the short-lived guard on the target surface so separate sessions, tests,
+// and presentation slots cannot suppress one another.
+const pendingDshInserts = new WeakMap<HTMLElement, Map<string, number>>()
 const PRIMARY_SIDE_MIN_WIDTH = 170
 
 const FLOAT_HANDLES: readonly FloatGesture[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -1314,7 +1319,7 @@ const GitView = memo(function GitView(props: GitPanelProps) {
   </>
 })
 
-export function Workbench({ service, browser, rightSidebar, nativeConversation, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
+export function Workbench({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; nativeConversationInput?: ConversationReferenceInput; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
   const [snapshot, setSnapshot] = useState(() => service.getSnapshot()); const [panels, setPanels] = useState(() => service.getPanels())
   // Paths the host declined to watch; shown so a missing notification is never a mystery.
   const [watchSkipped, setWatchSkipped] = useState<Array<{ path: string; reason: string }>>([])
@@ -1460,6 +1465,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const floating=openMode==='floating'
   const useConversationSidebar=useNativeConversationAvailable(nativeConversation)
   const sidebarConversation=useNativeConversation(nativeConversation, sessionId)
+  const [conversationRequest,setConversationRequest]=useState<{sessionId: string; settled: boolean}>()
   const sidebarConversationShown=useConversationSidebar&&sidebarConversation!==undefined&&!dshTabActive
     &&(conversationRequest?.sessionId===sessionId||sidebarConversation.floating)
   useEffect(()=>{
@@ -1473,7 +1479,6 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const conversationFocus=useRef<{ sessionId: string; target: 'editor' | 'sidebar' }>()
   const presentNativeSidebar=nativeSidebar.present
   useLayoutEffect(()=>{
-  const [conversationRequest,setConversationRequest]=useState<{sessionId: string; settled: boolean}>()
     if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating
       &&conversationRequest?.sessionId===sessionId)presentNativeSidebar()
   },[snapshot.visible,sidebarConversationShown,sidebarConversation,presentNativeSidebar,conversationRequest,sessionId])
@@ -1483,18 +1488,13 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       if(conversationRequest?.sessionId===sessionId&&!conversationRequest.settled&&sidebarConversation!==undefined
         &&(sidebarConversation.floating||nativeSidebar.shown)){
         nativeConversation?.open(sessionId)
+        setConversationRequest(current=>current?.sessionId===sessionId?{...current,settled:true}:current)
       }
     }catch(error){setError(error instanceof Error?error.message:String(error))}
   },[useConversationSidebar,snapshot.visible,sessionId,dshTabActive,nativeSidebar.ready,nativeSidebar.shown,conversationRequest,sidebarConversation,nativeConversation])
   useEffect(()=>{
     setConversationRequest(request=>request?.sessionId===sessionId&&snapshot.visible?request:undefined)
-        setConversationRequest(current=>current?.sessionId===sessionId?{...current,settled:true}:current)
   },[sessionId,snapshot.visible])
-  useEffect(()=>writeOpenMode(openMode),[openMode])
-  const overlayRef=useRef<HTMLDivElement>(null)
-  const [floatFullscreen,setFloatFullscreen]=useState(false)
-  const ownsFullscreen=useRef(false)
-  const [viewport,setViewport]=useState(viewportSize)
   useEffect(()=>{
     if(!conversationRequest?.settled||sidebarConversation?.floating||nativeSidebar.shown)return
     // Focusing a sidebar tab can briefly replace its host column. Keep the
@@ -1503,6 +1503,11 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       current?.sessionId===sessionId&&current?.settled?undefined:current),400)
     return()=>window.clearTimeout(timer)
   },[conversationRequest,nativeSidebar.shown,sidebarConversation?.floating])
+  useEffect(()=>writeOpenMode(openMode),[openMode])
+  const overlayRef=useRef<HTMLDivElement>(null)
+  const [floatFullscreen,setFloatFullscreen]=useState(false)
+  const ownsFullscreen=useRef(false)
+  const [viewport,setViewport]=useState(viewportSize)
   const [floatRect,setFloatRect]=useState<FloatRect>(()=>readFloatRect(storedValue(FLOAT_RECT_KEY),viewportSize(),dshTitlebarHeight()))
   const [floatMax,setFloatMax]=useState(()=>readFloatMax(storedValue(FLOAT_MAX_KEY)))
   const editorHasContent=groups.some(group=>group.tabs.length>0)||dockedConversation!==undefined||dshPanelId!==undefined||snapshot.bottomPanel!==undefined
@@ -1860,7 +1865,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     void document.exitFullscreen?.().catch(()=>{})
   },[floating,snapshot.visible])
   const [conversationRoot, setConversationRoot] = useState<HTMLElement | null>(null)
-  const activeConversationRoot=sidebarConversationShown&&dockedConversation===undefined?sidebarConversation.root:conversationRoot
+  // Native-sidebar conversations and the resident workbench chat are independent
+  // presentation slots. Once the native surface exists, references belong there
+  // even during the short interval before the dock has finished expanding.
+  const activeConversationRoot=useConversationSidebar&&dockedConversation===undefined
+    &&(sidebarConversationShown||nativeSidebar.shown)
+    ?sidebarConversation?.root
+    :conversationRoot
+  useEffect(() => synchronizeDshComposerSurfaces([conversationRoot, sidebarConversation?.root]), [
+    conversationRoot,
+    sidebarConversation?.root,
+    sidebarConversationShown,
+    snapshot.visible,
+  ])
   useEffect(()=>{
     const request=conversationFocus.current
     if(request===undefined)return
@@ -1914,20 +1931,66 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       setSshChat({ session: sessionId, status })
     }
   }, [sessionId])
+  const pendingLocalDshInserts=useRef(new Map<string,number>())
   const addToDsh=useCallback((reference:DshDraftInsert)=>{
+    const key=`${sessionId??''}\0${JSON.stringify(reference)}`
+    const now=performance.now()
+    const previous=pendingLocalDshInserts.current.get(key)
+    if(previous!==undefined&&now-previous<250)return
+    pendingLocalDshInserts.current.set(key,now)
+    if(pendingLocalDshInserts.current.size>32)
+      for(const [candidate,at] of pendingLocalDshInserts.current)
+        if(now-at>=250)pendingLocalDshInserts.current.delete(candidate)
+    const directReferences=typeof reference==='string'||'references' in reference
+      ?undefined
+      :Array.isArray(reference)?reference:[reference]
+    if(directReferences&&sessionId&&nativeConversationInput?.addReferences(sessionId,directReferences)){
+      // The official input shell is shared by every conversation surface. A
+      // direct write avoids the resident/sidebar hand-off race and leaves the
+      // left-hand conversation presentation untouched.
+      const roots = [activeConversationRoot, conversationRoot, sidebarConversation?.root]
+        .filter((root, index, all): root is HTMLElement =>
+          root instanceof HTMLElement && root.isConnected && all.indexOf(root) === index)
+      if (roots.length > 1) requestAnimationFrame(() => {
+        const composerText = (root: HTMLElement) => {
+          const composer = findDshComposer(root)
+          return composer instanceof HTMLTextAreaElement ? composer.value : composer?.textContent ?? ''
+        }
+        const source = roots.find(root => directReferences.some(reference =>
+          composerText(root).includes(reference.label))) ?? roots[0]
+        if (source !== undefined) {
+          for (const target of roots) if (target !== source) copyDshComposer(source, target)
+        }
+      })
+      if(useConversationSidebar&&!sidebarConversationShown&&!nativeSidebar.shown)requestConversationSidebar()
+      return
+    }
     showConversation()
     let frames=0
+    let guarded=false
     const attempt=async()=>{
       const target=referenceTarget.current
       if(!target.visible||target.sessionId!==sessionId)return
       if(target.root?.isConnected||!target.strict){
+        if(!guarded&&target.root?.isConnected){
+          const now=performance.now()
+          const pending=pendingDshInserts.get(target.root)??new Map<string,number>()
+          const previous=pending.get(key)
+          if(previous!==undefined&&now-previous<250)return
+          pending.set(key,now)
+          if(pending.size>32)
+            for(const [candidate,at] of pending)
+              if(now-at>=250)pending.delete(candidate)
+          pendingDshInserts.set(target.root,pending)
+          guarded=true
+        }
         if(await insertIntoDshComposer(reference,target.root?.isConnected?target.root:undefined))return
       }
       if(++frames<60)requestAnimationFrame(()=>void attempt())
       else alert('DSH 对话输入框当前不可用，请先选择会话或等待当前回复结束。')
     }
     requestAnimationFrame(()=>void attempt())
-  },[showConversation,sessionId])
+  },[activeConversationRoot,conversationRoot,nativeConversationInput,nativeSidebar.shown,requestConversationSidebar,showConversation,sidebarConversation?.root,sidebarConversationShown,sessionId,useConversationSidebar])
   const localChatTarget = useRef(sshChatStatus?.target)
   localChatTarget.current = sshChatStatus?.target
   const addLocalReferences = useCallback((references: DshDraftInsert) => {
@@ -2889,6 +2952,10 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     if(detail.action==='open-editor')dockConversation(focusedRef.current)
     else if(detail.action==='return-sidebar')returnConversation()
     else if(detail.action==='close')closeConversationBar()
+    else if(detail.action==='close-sidebar'){
+      setConversationRequest(undefined)
+      nativeConversation?.close(sessionId)
+    }
     else if(detail.action==='open-sidebar'){
       openNativeSidebarOnly(nativeSidebarRef.current)
     }
@@ -2952,10 +3019,6 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       // Inside the body: insert into this group at the position the pointer implies.
       setPaneDrop(undefined)
       const marks = [...pane.querySelectorAll<HTMLElement>('[data-tab-path]')]
-    else if(detail.action==='close-sidebar'){
-      setConversationRequest(undefined)
-      nativeConversation?.close(sessionId)
-    }
       const index = marks.filter(mark => { const box = mark.getBoundingClientRect(); return event.clientX > box.left + box.width / 2 }).length
       if (tabDrop?.group !== group || tabDrop.index !== index) setTabDrop({ group, index })
       return

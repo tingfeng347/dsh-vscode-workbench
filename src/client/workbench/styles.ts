@@ -950,6 +950,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-dvw-workbench-activ
 .dvw-explorer-head>.dvw-toolbar{flex-shrink:0;gap:1px}
 .dvw-explorer-head .dvw-icon{width:24px;padding:0}
 .dvw-explorer-head .dvw-icon[aria-pressed=true]{background:var(--dvw-active);color:var(--dvw-text)}
+:is([data-dvw-conversation-panel],.dvw-native-conversation) [data-composer-chip]>:nth-child(n+2){display:none!important}
 .codicon-eye:before{content:"\ea70"}.codicon-eye-closed:before{content:"\eae7"}
 .dvw-graph>.dvw-group-head{padding-left:4px}
 .dvw-graph-loading,.dvw-graph-more{display:block;width:100%;padding:7px;text-align:center;color:var(--dvw-text-3);font:inherit}.dvw-graph-more{border:0;background:transparent;color:var(--dvw-text-2);cursor:pointer}.dvw-graph-more:hover{background:var(--dvw-hover)}

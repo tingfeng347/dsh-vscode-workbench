@@ -57,6 +57,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root | undefined
 let conversationMenu: Parameters<DshConversationMenus['register']>[0] | undefined
 const conversationMenus: DshConversationMenus = { register: value => { conversationMenu = value; return () => { conversationMenu = undefined } } }
+let nativeMount: {
+  rightSidebar?: Parameters<typeof Workbench>[0]['rightSidebar']
+  nativeConversation?: NativeConversation
+  nativeConversationInput?: Parameters<typeof Workbench>[0]['nativeConversationInput']
+} = {}
 async function openConversation() {
   await act(async () => conversationMenu!.resolve({ sessionId: 's' })[0]!.run())
 }
@@ -87,6 +92,7 @@ afterEach(async () => {
   disposeTypeScriptProject(state.monaco as never)
   state.models.clear()
   vi.unstubAllGlobals(); localStorage.clear(); document.body.replaceChildren(); sockets.length = 0
+  nativeMount = {}
   vi.useRealTimers()
 })
 async function mount(service = new WorkbenchController(), visible = true, dshPanelId?: string, handlers: { open?(panelId: string): void; restore?(): void } = {}) {
@@ -95,7 +101,7 @@ async function mount(service = new WorkbenchController(), visible = true, dshPan
   setConversationActionVisible('open-native-sidebar', false)
   if (visible) service.show()
   const node = document.createElement('div'); document.body.append(node); root = createRoot(node)
-  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" conversationMenus={conversationMenus} dshPanelId={dshPanelId} onOpenDshPanel={handlers.open} onRestoreConversation={handlers.restore}/>) })
+  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" conversationMenus={conversationMenus} dshPanelId={dshPanelId} onOpenDshPanel={handlers.open} onRestoreConversation={handlers.restore} {...nativeMount}/>) })
   return service
 }
 type FakeModelCatalog = {
@@ -133,13 +139,13 @@ async function setup(
     else if (method === 'fs.list') value = typeof files === 'function' ? files(String(body.path ?? '')) : files
     else if (method === 'lsp.status' || method === 'ssh.connections') value = []
     else if (method === 'ssh.hosts') value = { hosts: [] }
+    else if (method === 'git.repositories') value = [{ path: '.', name: 'audit' }]
     else if (method === 'git.status') value = { repository: '/tmp/audit', branch: 'master', ahead: 0, behind: 0, changes: gitChanges }
     else if (method === 'git.action' && body.action === 'diff') value = { diff: '', original: 'before', modified: 'after' }
     else if (method === 'git.action') value = body.action === 'log' ? [] : { repository: '/tmp/audit', branch: 'master', ahead: 0, behind: 0, changes: gitChanges }
     else if (method === 'commit.models') value = modelCatalog
     else if (method === 'git.commitMessage') value = { message: 'feat(git): generate the message directly' }
     else if (method === 'fs.read') {
-    else if (method === 'git.repositories') value = [{ path: '.', name: 'audit' }]
       const path = typeof body.path === 'string' ? body.path : 'a.txt'
       const failure = readFailure?.(path)
       if (failure !== undefined) {
@@ -751,11 +757,144 @@ it('opens the DSH conversation with a file reference when asking from a change b
   panel.dataset.dvwConversationPanel = ''
   panel.append(card)
   document.body.append(panel)
-  await act(async () => review.onAsk!(review.changes[0]!))
+  await act(async () => {
+    review.onAsk!(review.changes[0]!)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    review.onAsk!(review.changes[0]!)
+  })
   await vi.waitFor(() => expect(composer.value).toBe('`a.txt:1` '))
   expect(document.querySelector('.dvw-chat')).not.toBeNull()
   expect(document.querySelector('.dvw-file-ai-menu')).toBeNull()
   await act(async () => review.onKeep('8:0'))
+})
+
+it('adds one reference to the native sidebar without revealing the resident conversation', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+  localStorage.setItem('dvw:dsh-chat-visible', 'closed')
+  const resident = document.createElement('section')
+  resident.innerHTML = '<div data-conversation-scroll><div data-composer-card><textarea id="resident-composer"></textarea></div></div>'
+  resident.dataset.phase = 'active'
+  document.body.append(resident)
+
+  const nativeRoot = document.createElement('div')
+  nativeRoot.dataset.dvwNativeConversation = 'visible'
+  nativeRoot.innerHTML = '<div data-composer-card><textarea id="native-composer"></textarea></div>'
+  document.body.append(nativeRoot)
+
+  const panel = document.createElement('div')
+  panel.dataset.sidebarRightPanel = 'push'
+  panel.dataset.sidebarRightSession = 's'
+  panel.dataset.sidebarRightOpen = 'true'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
+  const column = document.createElement('div')
+  column.dataset.rightbarCol = ''
+  column.append(panel)
+  document.body.append(column)
+
+  const sidebar = {
+    mounted: { getSnapshot: () => 's', subscribe: () => () => {} },
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    openTab: vi.fn(),
+    focus: vi.fn(),
+    closeIn: vi.fn(),
+    isExpanded: () => true,
+    toggleExpanded: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  nativeConversation.attach('s' as never, nativeRoot, false, Symbol(), 'conversation' as never)
+  nativeMount = { rightSidebar: sidebar as never, nativeConversation }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-act-id="native-sidebar"]')!.click())
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+
+  await act(async () => state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!))
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#native-composer')?.value).toBe('`a.txt:1` '))
+  expect(document.querySelector<HTMLTextAreaElement>('#resident-composer')?.value).toBe('')
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+})
+
+it('writes references through the shared DSH input without revealing the resident conversation', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+  localStorage.setItem('dvw:dsh-chat-visible', 'closed')
+  const addReferences = vi.fn(() => true)
+  nativeMount = { nativeConversationInput: { addReferences } }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  await act(async () => {
+    state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!)
+    state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!)
+  })
+
+  expect(addReferences).toHaveBeenCalledOnce()
+  expect(addReferences).toHaveBeenCalledWith('s', [expect.objectContaining({ label: 'a.txt:1', ref: '@a.txt:1' })])
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+})
+
+it('mirrors one shared-input reference into both visible conversation panes', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+
+  const resident = document.createElement('section')
+  resident.innerHTML = '<div data-conversation-scroll><div data-composer-card><textarea id="resident-composer"></textarea></div></div>'
+  resident.dataset.phase = 'active'
+  document.body.append(resident)
+
+  const nativeRoot = document.createElement('div')
+  nativeRoot.dataset.dvwNativeConversation = 'visible'
+  nativeRoot.innerHTML = '<div data-composer-card><textarea id="native-composer"></textarea></div>'
+  document.body.append(nativeRoot)
+
+  const panel = document.createElement('div')
+  panel.dataset.sidebarRightPanel = 'push'
+  panel.dataset.sidebarRightSession = 's'
+  panel.dataset.sidebarRightOpen = 'true'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
+  const column = document.createElement('div')
+  column.dataset.rightbarCol = ''
+  column.append(panel)
+  document.body.append(column)
+
+  const sidebar = {
+    mounted: { getSnapshot: () => 's', subscribe: () => () => {} },
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    openTab: vi.fn(),
+    focus: vi.fn(),
+    closeIn: vi.fn(),
+    isExpanded: () => true,
+    toggleExpanded: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  nativeConversation.attach('s' as never, nativeRoot, false, Symbol(), 'conversation' as never)
+  const addReferences = vi.fn(() => {
+    const composer = document.querySelector<HTMLTextAreaElement>('#native-composer')!
+    composer.value = '`a.txt:1` '
+    return true
+  })
+  nativeMount = { rightSidebar: sidebar as never, nativeConversation, nativeConversationInput: { addReferences } }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  expect(document.querySelector('.dvw-chat')).not.toBeNull()
+
+  await act(async () => state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!))
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#resident-composer')?.value).toBe('`a.txt:1` '))
+  expect(document.querySelector<HTMLTextAreaElement>('#native-composer')?.value).toBe('`a.txt:1` ')
+  expect(addReferences).toHaveBeenCalledOnce()
 })
 
 it('asks about a Git diff by inserting its reference into the visible DSH composer', async () => {
@@ -1196,145 +1335,6 @@ it('puts branch controls in the status bar and commit metadata in the hover card
   expect(document.querySelector('.dvw-commit-hover')).toBeNull()
 })
 
-it('stops generation and ignores a late response without changing the draft', async () => {
-  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({visible:true, view:'git'}))
-  await setup(false, {}, [], [{path:'a.txt', index:'?', worktree:'?', staged:false, untracked:true}])
-  const button = await vi.waitFor(() => {
-    const element = document.querySelector<HTMLButtonElement>('.dvw-commit-ai')
-    expect(element?.disabled).toBe(false)
-    return element!
-  })
-  let finish!: (response: Response) => void
-  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
-  await act(async () => button.click())
-  const signal = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal
-  expect(button.getAttribute('aria-label')).toBe('停止生成提交信息')
-  await act(async () => button.click())
-  expect(signal?.aborted).toBe(true)
-  await act(async () => finish(Response.json({ok:true,value:{message:'cancelled'}})))
-  expect(document.querySelector<HTMLTextAreaElement>('.dvw-commit-input')?.value).toBe('')
-  expect(button.getAttribute('aria-label')).toBe('生成提交信息')
-  expect(document.querySelector('.dvw-git-error-dialog')).toBeNull()
-})
-
-it('uses an explicitly configured commit model instead of the active chat model', async () => {
-  localStorage.setItem('dvw:commit-model', JSON.stringify({ provider: 'deepseek-official', model: 'deepseek-pro' }))
-  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
-  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [], [{
-    path: 'a.txt', index: '?', worktree: '?', staged: false, untracked: true,
-  }])
-  const generate = await vi.waitFor(() => {
-    const button = document.querySelector<HTMLButtonElement>('.dvw-commit-ai')
-    expect(button?.disabled).toBe(false)
-    return button!
-  })
-  await act(async () => generate.click())
-  await vi.waitFor(() => {
-    const request = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/git.commitMessage'))
-    expect(JSON.parse(String(request![1]?.body))).toMatchObject({
-      provider: 'deepseek-official',
-      model: 'deepseek-pro',
-    })
-  })
-})
-
-it('uses the same model catalog with independent AI completion settings', async () => {
-  const service = await setup()
-  expect(state.editor?.aiCompletion).toBeUndefined()
-  const settings = document.createElement('div')
-  document.body.append(settings)
-  await act(async () => settingsHost.set(settings))
-  const selector = (label: string) => settings.querySelector<HTMLButtonElement>(`button[aria-label^="${label}："]`)
-  const pick = async (label: string, value: string) => {
-    const button = await vi.waitFor(() => {
-      expect(selector(label)).not.toBeNull()
-      return selector(label)!
-    })
-    await act(async () => button.click())
-    const option = [...settings.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')]
-      .find(item => item.textContent?.trim() === value)!
-    await act(async () => option.click())
-  }
-  await pick('AI 代码补全触发方式', '自动补全')
-  await pick('AI 代码补全模型', 'DeepSeek-V4-Pro')
-  expect(selector('提交信息生成模型')?.textContent).toContain('跟随 DSH 聊天模型')
-  expect(localStorage.getItem('dvw:commit-model')).toBeNull()
-  expect(localStorage.getItem('dvw:inline-completion-mode')).toBe('auto')
-  await act(async () => settingsHost.set(undefined))
-  expect(state.editor?.aiCompletion).toEqual({
-    mode: 'auto', sessionId: 's', cwd: '/tmp/audit', model: { provider: 'deepseek-official', model: 'deepseek-pro' },
-  })
-  await act(async () => root!.unmount())
-  await mount(service)
-  expect(state.editor?.aiCompletion?.model?.model).toBe('deepseek-pro')
-})
-
-it('keeps a saved generation model when its provider is temporarily unavailable', async () => {
-  const saved = { provider: 'deepseek-official', model: 'deepseek-pro' }
-  localStorage.setItem('dvw:commit-model', JSON.stringify(saved))
-  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
-  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [], [], {
-    models: [],
-    unavailable: [{ provider: 'deepseek-official', providerName: 'DeepSeek', message: '连接超时' }],
-  })
-  await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/commit.models'))).toBe(true))
-  await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.dvw-commit-ai')?.disabled).toBe(true))
-  expect(JSON.parse(localStorage.getItem('dvw:commit-model')!)).toEqual(saved)
-  expect(document.querySelector<HTMLButtonElement>('.dvw-commit-ai')?.title).toContain('当前不可用')
-})
-
-it('keeps edits entered while a save is pending and saves them on the next request', async () => {
-  await setup()
-  await act(async () => state.editor!.onChange('saved draft'))
-  await act(async () => state.editor!.onSave())
-  await act(async () => state.editor!.onChange('newer draft'))
-  await act(async () => completeSave!())
-  expect(state.editor!.value).toBe('newer draft')
-  expect(disk).toBe('saved draft')
-  await act(async () => state.editor!.onSave())
-  await act(async () => completeSave!())
-  expect(disk).toBe('newer draft')
-})
-
-it('restores unsaved drafts after remounting and detects a changed disk version', async () => {
-  const service = await setup()
-  await act(async () => state.editor!.onChange('recovered draft'))
-  await act(async () => root!.unmount()); root = undefined
-  disk = 'external edit'; revision = 'external'
-  await mount(service)
-  await act(async () => sockets.at(-1)!.dispatchEvent(new Event('open')))
-  expect(state.editor!.value).toBe('recovered draft')
-  expect(document.body.textContent).toContain('磁盘文件已变化')
-})
-
-it('keeps the explorer and unsaved document loaded when switching sessions in the same workspace', async () => {
-  const service = await setup(false, undefined, [], [], undefined, [{ path: 'a.txt', name: 'a.txt', kind: 'file' }])
-  await act(async () => state.editor!.onChange('same workspace draft'))
-  vi.mocked(fetch).mockClear()
-  await act(async () => { root!.render(<Workbench service={service} sessionId="other-session" cwd="/tmp/audit"/>) })
-  expect(state.editor?.value).toBe('same workspace draft')
-  expect(document.querySelector('[data-tree-path="a.txt"]')).not.toBeNull()
-  const reloads = vi.mocked(fetch).mock.calls.filter(([url]) => /\/(?:workspace|fs\.read)$/.test(String(url)))
-  expect(reloads).toHaveLength(0)
-})
-
-it('loads the target session draft before writing it and preserves the outgoing draft', async () => {
-  const service = await setup()
-  vi.useFakeTimers()
-  const targetKey = 'dvw:drafts:other-session:/tmp/audit'
-  localStorage.setItem(targetKey, JSON.stringify([{ path: 'a.txt', content: 'disk', draft: 'only in B', revision: 'r1' }]))
-  await act(async () => state.editor!.onChange('only in A'))
-  await act(async () => { root!.render(<Workbench service={service} sessionId="other-session" cwd="/tmp/audit"/>) })
-  expect(state.editor?.value).toBe('only in B')
-  await act(async () => { await vi.advanceTimersByTimeAsync(301) })
-  expect(JSON.parse(localStorage.getItem(targetKey) ?? '[]')).toMatchObject([{ draft: 'only in B' }])
-  expect(JSON.parse(localStorage.getItem('dvw:drafts:s:/tmp/audit') ?? '[]')).toMatchObject([{ draft: 'only in A' }])
-  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit"/>) })
-  expect(state.editor?.value).toBe('only in A')
-})
-
-it('preserves other session drafts across consecutive switches while a workspace is still loading', async () => {
-  const service = await setup()
 async function setupMultipleRepositories() {
   localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
   await setup(false, {})
@@ -1550,6 +1550,145 @@ it('preserves the current page and retries the same offset after a pagination fa
   expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 50])
 })
 
+it('stops generation and ignores a late response without changing the draft', async () => {
+  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({visible:true, view:'git'}))
+  await setup(false, {}, [], [{path:'a.txt', index:'?', worktree:'?', staged:false, untracked:true}])
+  const button = await vi.waitFor(() => {
+    const element = document.querySelector<HTMLButtonElement>('.dvw-commit-ai')
+    expect(element?.disabled).toBe(false)
+    return element!
+  })
+  let finish!: (response: Response) => void
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+  await act(async () => button.click())
+  const signal = vi.mocked(fetch).mock.calls.at(-1)?.[1]?.signal
+  expect(button.getAttribute('aria-label')).toBe('停止生成提交信息')
+  await act(async () => button.click())
+  expect(signal?.aborted).toBe(true)
+  await act(async () => finish(Response.json({ok:true,value:{message:'cancelled'}})))
+  expect(document.querySelector<HTMLTextAreaElement>('.dvw-commit-input')?.value).toBe('')
+  expect(button.getAttribute('aria-label')).toBe('生成提交信息')
+  expect(document.querySelector('.dvw-git-error-dialog')).toBeNull()
+})
+
+it('uses an explicitly configured commit model instead of the active chat model', async () => {
+  localStorage.setItem('dvw:commit-model', JSON.stringify({ provider: 'deepseek-official', model: 'deepseek-pro' }))
+  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [], [{
+    path: 'a.txt', index: '?', worktree: '?', staged: false, untracked: true,
+  }])
+  const generate = await vi.waitFor(() => {
+    const button = document.querySelector<HTMLButtonElement>('.dvw-commit-ai')
+    expect(button?.disabled).toBe(false)
+    return button!
+  })
+  await act(async () => generate.click())
+  await vi.waitFor(() => {
+    const request = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/git.commitMessage'))
+    expect(JSON.parse(String(request![1]?.body))).toMatchObject({
+      provider: 'deepseek-official',
+      model: 'deepseek-pro',
+    })
+  })
+})
+
+it('uses the same model catalog with independent AI completion settings', async () => {
+  const service = await setup()
+  expect(state.editor?.aiCompletion).toBeUndefined()
+  const settings = document.createElement('div')
+  document.body.append(settings)
+  await act(async () => settingsHost.set(settings))
+  const selector = (label: string) => settings.querySelector<HTMLButtonElement>(`button[aria-label^="${label}："]`)
+  const pick = async (label: string, value: string) => {
+    const button = await vi.waitFor(() => {
+      expect(selector(label)).not.toBeNull()
+      return selector(label)!
+    })
+    await act(async () => button.click())
+    const option = [...settings.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')]
+      .find(item => item.textContent?.trim() === value)!
+    await act(async () => option.click())
+  }
+  await pick('AI 代码补全触发方式', '自动补全')
+  await pick('AI 代码补全模型', 'DeepSeek-V4-Pro')
+  expect(selector('提交信息生成模型')?.textContent).toContain('跟随 DSH 聊天模型')
+  expect(localStorage.getItem('dvw:commit-model')).toBeNull()
+  expect(localStorage.getItem('dvw:inline-completion-mode')).toBe('auto')
+  await act(async () => settingsHost.set(undefined))
+  expect(state.editor?.aiCompletion).toEqual({
+    mode: 'auto', sessionId: 's', cwd: '/tmp/audit', model: { provider: 'deepseek-official', model: 'deepseek-pro' },
+  })
+  await act(async () => root!.unmount())
+  await mount(service)
+  expect(state.editor?.aiCompletion?.model?.model).toBe('deepseek-pro')
+})
+
+it('keeps a saved generation model when its provider is temporarily unavailable', async () => {
+  const saved = { provider: 'deepseek-official', model: 'deepseek-pro' }
+  localStorage.setItem('dvw:commit-model', JSON.stringify(saved))
+  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [], [], {
+    models: [],
+    unavailable: [{ provider: 'deepseek-official', providerName: 'DeepSeek', message: '连接超时' }],
+  })
+  await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith('/commit.models'))).toBe(true))
+  await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.dvw-commit-ai')?.disabled).toBe(true))
+  expect(JSON.parse(localStorage.getItem('dvw:commit-model')!)).toEqual(saved)
+  expect(document.querySelector<HTMLButtonElement>('.dvw-commit-ai')?.title).toContain('当前不可用')
+})
+
+it('keeps edits entered while a save is pending and saves them on the next request', async () => {
+  await setup()
+  await act(async () => state.editor!.onChange('saved draft'))
+  await act(async () => state.editor!.onSave())
+  await act(async () => state.editor!.onChange('newer draft'))
+  await act(async () => completeSave!())
+  expect(state.editor!.value).toBe('newer draft')
+  expect(disk).toBe('saved draft')
+  await act(async () => state.editor!.onSave())
+  await act(async () => completeSave!())
+  expect(disk).toBe('newer draft')
+})
+
+it('restores unsaved drafts after remounting and detects a changed disk version', async () => {
+  const service = await setup()
+  await act(async () => state.editor!.onChange('recovered draft'))
+  await act(async () => root!.unmount()); root = undefined
+  disk = 'external edit'; revision = 'external'
+  await mount(service)
+  await act(async () => sockets.at(-1)!.dispatchEvent(new Event('open')))
+  expect(state.editor!.value).toBe('recovered draft')
+  expect(document.body.textContent).toContain('磁盘文件已变化')
+})
+
+it('keeps the explorer and unsaved document loaded when switching sessions in the same workspace', async () => {
+  const service = await setup(false, undefined, [], [], undefined, [{ path: 'a.txt', name: 'a.txt', kind: 'file' }])
+  await act(async () => state.editor!.onChange('same workspace draft'))
+  vi.mocked(fetch).mockClear()
+  await act(async () => { root!.render(<Workbench service={service} sessionId="other-session" cwd="/tmp/audit"/>) })
+  expect(state.editor?.value).toBe('same workspace draft')
+  expect(document.querySelector('[data-tree-path="a.txt"]')).not.toBeNull()
+  const reloads = vi.mocked(fetch).mock.calls.filter(([url]) => /\/(?:workspace|fs\.read)$/.test(String(url)))
+  expect(reloads).toHaveLength(0)
+})
+
+it('loads the target session draft before writing it and preserves the outgoing draft', async () => {
+  const service = await setup()
+  vi.useFakeTimers()
+  const targetKey = 'dvw:drafts:other-session:/tmp/audit'
+  localStorage.setItem(targetKey, JSON.stringify([{ path: 'a.txt', content: 'disk', draft: 'only in B', revision: 'r1' }]))
+  await act(async () => state.editor!.onChange('only in A'))
+  await act(async () => { root!.render(<Workbench service={service} sessionId="other-session" cwd="/tmp/audit"/>) })
+  expect(state.editor?.value).toBe('only in B')
+  await act(async () => { await vi.advanceTimersByTimeAsync(301) })
+  expect(JSON.parse(localStorage.getItem(targetKey) ?? '[]')).toMatchObject([{ draft: 'only in B' }])
+  expect(JSON.parse(localStorage.getItem('dvw:drafts:s:/tmp/audit') ?? '[]')).toMatchObject([{ draft: 'only in A' }])
+  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit"/>) })
+  expect(state.editor?.value).toBe('only in A')
+})
+
+it('preserves other session drafts across consecutive switches while a workspace is still loading', async () => {
+  const service = await setup()
   vi.useFakeTimers()
   const otherDrafts = JSON.stringify([{ path: 'other.txt', content: 'saved', draft: 'other session precious draft', revision: 'r0' }])
   localStorage.setItem('dvw:drafts:other-session:/tmp/audit', otherDrafts)

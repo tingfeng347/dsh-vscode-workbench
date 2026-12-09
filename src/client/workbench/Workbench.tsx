@@ -1,13 +1,14 @@
 import { navigationScrollBehavior, scrollNavigationLeft } from '../ui/navigationScroll.ts'
 import { copyText } from '../ui/clipboard.ts'
 import { CommitHover } from '../git/CommitHover.tsx'
-import { ChangeList, ScmMenu, type ScmCommand } from '../git/ScmMenu.tsx'
+import { ChangeList, ScmMenu, type GitChangesView, type ScmCommand } from '../git/ScmMenu.tsx'
 import { GitTools, type GitToolsSelection } from '../git/GitTools.tsx'
+import { GIT_LOG_PAGE_SIZE } from '../../shared/git.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CancellationToken, languages, Uri } from 'monaco-editor'
-import type { FileDocument, FileEntry, GitBranch, GitChange, GitCommit, GitCommitFile, GitDiff, GitStatus } from '../../shared/types.ts'
+import type { FileDocument, FileEntry, GitBlameSource, GitBranch, GitChange, GitCommit, GitCommitFile, GitCommitPreview, GitDiff, GitRepository, GitStatus } from '../../shared/types.ts'
 import { ApiError, api, readApiResponse } from '../transport/api.ts'
 import { AiReviewController, latestReviewFollowChange, locateReviewChange, type AiReviewSnapshot, type ReviewChange, type ReviewMode } from '../editor/aiReview.ts'
 import type { VscodeWorkbench, WorkbenchColorScheme, WorkbenchTheme, WorkbenchView } from './service.ts'
@@ -29,6 +30,7 @@ import { DshMark } from '../ui/DshMark.tsx'
 import { DshPanelPage } from '../dsh/DshPanelPage.tsx'
 import { fitNativeSidebarLayout, openNativeSidebarOnly, useNativeSidebar } from '../dsh/nativeSidebar.ts'
 import { useNativeConversation, useNativeConversationAvailable, type NativeConversation } from '../dsh/nativeConversation.ts'
+import type { ConversationReferenceInput } from '../dsh/conversationReferenceInput.ts'
 import type { ISidebarRight } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { createLeaf, dropPosition, dropPaneCount, MAX_PANES, paneAtPoint, paneCount, normalizeLayout, removeGroup, setRatio, splitForDrop, type PaneDropPosition, type PaneNode, type SplitDirection } from './panes.ts'
 import { PaneDropPreview } from './PaneDropPreview.tsx'
@@ -44,9 +46,10 @@ import { CenteredOpenWith, openExternal } from '../workspace/OpenWith.tsx'
 import type { DshNavigation, WorkspaceChoice } from '../dsh/dshNavigation.ts'
 import { languageServerIdForPath, LspManager, type LspRuntimeStatus, type LspServerStatus, type RenamePreviewFile } from '../lsp/lsp.ts'
 import { LspWorkspaceDocuments } from '../lsp/lspWorkspace.ts'
+import { terminalFileLocations } from '../terminal/fileLocations.ts'
 import { ProblemsPanel, type Problem } from '../lsp/ProblemsPanel.tsx'
 import { TS_INTELLISENSE_KEY, disposeTypeScriptProject, indexTypeScriptProject, refreshIndexedFiles, tsIntellisenseEnabled, typeScriptProjectStatus, projectModelPath, workspacePathFromModel } from '../editor/typescriptProject.ts'
-import { ADD_TO_DSH_SHORTCUT, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, type DshLineRange, type DshReferenceInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
+import { ADD_TO_DSH_SHORTCUT, copyDshComposer, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, synchronizeDshComposerSurfaces, type DshLineRange, type DshDraftInsert, type DshReferenceOptions } from '../dsh/dshComposer.ts'
 import { DocumentPreview, documentPreviewKind, type DocumentPreviewKind } from '../preview/documentPreview.tsx'
 import { ImagePreview } from '../preview/ImagePreview.tsx'
 import type { PreviewView } from '../preview/PreviewViewport.tsx'
@@ -109,13 +112,17 @@ interface TreeProps {
   onOpenSource(path: string): void
   onChange(): void
   onUpload(directory: string, files: FileList): void
-  onAddToDsh(path: string, directory: boolean, selection?: readonly string[]): void
+  onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void
 }
 interface CreatingEntry { kind: 'file' | 'directory'; directory: string; value: string; error?: string }
 
 
 export const DSH_CHAT_MIN_WIDTH = 440
 export const DSH_CHAT_DEFAULT_WIDTH = 440
+// Diff actions can be delivered by more than one retained workbench surface.
+// Keep the short-lived guard on the target surface so separate sessions, tests,
+// and presentation slots cannot suppress one another.
+const pendingDshInserts = new WeakMap<HTMLElement, Map<string, number>>()
 const PRIMARY_SIDE_MIN_WIDTH = 170
 
 const FLOAT_HANDLES: readonly FloatGesture[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -179,7 +186,7 @@ export { resizedPanelWidth } from './PanelResizer.tsx'
 
 const SCM_SPLIT_KEY = 'dvw:scm-changes-fraction'
 
-function ScmPanes({ split, children: [changes, graph] }: { split: boolean; children: [ReactNode, ReactNode] }) {
+function ScmPanes({ split, stacked, hidden, children: [changes, graph] }: { split: boolean; stacked?: boolean; hidden?: boolean; children: [ReactNode, ReactNode] }) {
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [fraction, setFraction] = useState(() => {
@@ -205,7 +212,7 @@ function ScmPanes({ split, children: [changes, graph] }: { split: boolean; child
     try { localStorage.setItem(SCM_SPLIT_KEY, String(next)) } catch { /* Browser privacy settings may deny storage. */ }
   }
 
-  return <div ref={ref} className="dvw-scm-panes" data-split={split} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
+  return <div ref={ref} className="dvw-scm-panes" hidden={hidden} data-split={split} data-stacked={stacked || undefined} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
     {changes}
     {split && height > 0 && <PanelResizer className="dvw-scm-resizer" label="拖动调整更改和图表的高度" orientation="horizontal"
       size={changesHeight} min={min} max={max} defaultSize={resizedPanelWidth(height / 2, 0, 0, 1, min, max)} direction={1} onResize={resize}/>}
@@ -443,12 +450,16 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
   </div>)}{context && (() => {
     const selectedForContext = selectedPaths.has(context.entry.path)
     const paths = selectedForContext && selectedPaths.size > 0 ? [...selectedPaths] : [context.entry.path]
+    const contextEntries = selectedForContext ? selectedEntries : [context.entry]
+    const deleteCount = outermostTreeEntries(contextEntries).length
     const single = paths.length === 1
     return <div className="dvw-context-menu" role="menu" style={{ left: context.x, top: context.y }} onPointerDown={event => event.stopPropagation()}>
       <button role="menuitem" onClick={() => { onCreate('file', entryDirectory(context.entry)); setContext(undefined) }}><Icon name="new-file"/>新建文件</button>
       <button role="menuitem" onClick={() => { onCreate('directory', entryDirectory(context.entry)); setContext(undefined) }}><Icon name="new-folder"/>新建文件夹</button>
       <div className="dvw-menu-separator" role="separator"/>
-      {single && <button role="menuitem" onClick={() => { onAddToDsh(context.entry.path, context.entry.kind === 'directory'); setContext(undefined) }}><DshMark size={14}/>添加到 DSH 对话<kbd>{ADD_TO_DSH_SHORTCUT}</kbd></button>}
+      <button role="menuitem" onClick={() => { onAddToDsh(contextEntries); setContext(undefined) }}>
+        <DshMark size={14}/>{single ? '添加到 DSH 对话' : `将 ${contextEntries.length} 个${contextEntries.every(entry => entry.kind === 'file') ? '文件' : '项目'}添加到 DSH 对话`}<kbd>{ADD_TO_DSH_SHORTCUT}</kbd>
+      </button>
       <button role="menuitem" onClick={() => { void copyText(paths.join('\n')); setContext(undefined) }}><Icon name="copy"/>复制{single ? '相对路径' : ` ${paths.length} 个相对路径`}</button>
       <button role="menuitem" onClick={() => { void copyText(paths.map(path => absoluteEntryPath(root, path)).join('\n')); setContext(undefined) }}><Icon name="copy"/>复制{single ? '绝对路径' : ` ${paths.length} 个绝对路径`}</button>
       {single && context.entry.kind === 'file' && /\.html?$/i.test(context.entry.path) && <button role="menuitem" onClick={() => {
@@ -458,12 +469,12 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
       {single && <button role="menuitem" onClick={() => { void openExternal(sessionId, context.entry.path).catch(error => alert(error instanceof Error ? error.message : String(error))); setContext(undefined) }}><Icon name="link-external"/>用默认应用打开</button>}
       {single && <button role="menuitem" onClick={() => { void openExternal(sessionId, context.entry.path, { reveal: true }).catch(error => alert(error instanceof Error ? error.message : String(error))); setContext(undefined) }}><Icon name="folder-opened"/>显示文件位置</button>}
       {single && <button role="menuitem" onClick={() => { setRenaming({ path: context.entry.path, value: context.entry.name }); setContext(undefined) }}><Icon name="edit"/>重命名</button>}
-      <button className="dvw-context-delete" role="menuitem" onClick={() => { onDelete(selectedForContext ? selectedEntries : [context.entry]); setContext(undefined) }}><Icon name="trash"/>删除{selectedForContext && selectedEntries.length > 1 ? ` ${selectedEntries.length} 个项目` : ''}</button>
+      <button className="dvw-context-delete" role="menuitem" onClick={() => { onDelete(contextEntries); setContext(undefined) }}><Icon name="trash"/>删除{selectedForContext && deleteCount > 1 ? ` ${deleteCount} 个项目` : ''}</button>
     </div>
   })()}</>
 }
 
-function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(path: string, directory: boolean): void }) {
+function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void }) {
   // The row the user last clicked, which the Explorer shortcut adds to the DSH chat.
   const lastEntry = useRef<{ path: string; directory: boolean }>()
   // Like DSH's workspace directory browser, this client-side filter resets on each open.
@@ -642,7 +653,7 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
     if (row.kind === 'directory') setSelectedDirectory(row.path)
     tree?.focus({ preventScroll: true })
   }
-  const selectedEntries = outermostTreeEntries([...selectionEntries.values()].filter(entry => selection.selected.has(entry.path)))
+  const selectedEntries = [...selectionEntries.values()].filter(entry => selection.selected.has(entry.path))
   const requestDelete = (entries: readonly FileEntry[]) => {
     const next = outermostTreeEntries(entries)
     if (next.length > 0) setPendingDelete(next)
@@ -703,9 +714,11 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
       applyTreeSelection({ selected: new Set() }, [])
       return
     }
-    if (event.key === 'Enter' && selectedEntries.length === 1) {
+    if (event.key === 'Enter') {
+      const targets = outermostTreeEntries(selectedEntries)
+      if (targets.length !== 1) return
       event.preventDefault()
-      const entry = selectedEntries[0]!
+      const entry = targets[0]!
       if (entry.kind === 'directory') setExpanded(current => {
         const next = new Set(current)
         if (next.has(entry.path)) next.delete(entry.path)
@@ -744,9 +757,10 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
       }
       return
     }
-    if (isAddToDshShortcut(event.nativeEvent) && lastEntry.current !== undefined) {
+    if (isAddToDshShortcut(event.nativeEvent) && (selectedEntries.length > 0 || lastEntry.current !== undefined)) {
       event.preventDefault()
-      props.onAddToDsh(lastEntry.current.path, lastEntry.current.directory)
+      if (selectedEntries.length > 0) props.onAddToDsh(selectedEntries)
+      else if (lastEntry.current) props.onAddToDsh([{ path: lastEntry.current.path, kind: lastEntry.current.directory ? 'directory' : 'file' }])
     }
   }
   return <>
@@ -919,7 +933,7 @@ function GraphContinuation({row}:{row:GraphRow}) {
   return <svg className="dvw-graph-continuation" width={width} height="100%" viewBox={`0 0 ${width} 100`} preserveAspectRatio="none" aria-hidden="true">{row.after.map((track,lane)=><line className="dvw-graph-line" key={lane} x1={graphX(lane)} y1="0" x2={graphX(lane)} y2="100" style={{stroke:graphColor(track.color)}}/>)}</svg>
 }
 
-export function CommitGraph({ sessionId, commits, expanded, files, onToggle, onOpenFile }: { sessionId?: string; commits: GitCommit[]; expanded?: string; files: Map<string,GitCommitFile[]>; onToggle(commit:GitCommit):void; onOpenFile(commit:GitCommit,file:GitCommitFile):void }) {
+export function CommitGraph({ sessionId, repository, commits, expanded, files, onToggle, onOpenFile, hasMore, loading, onLoadMore }: { sessionId?: string; repository?: string; commits: GitCommit[]; expanded?: string; files: Map<string,GitCommitFile[]>; onToggle(commit:GitCommit):void; onOpenFile(commit:GitCommit,file:GitCommitFile):void; hasMore?: boolean; loading?: boolean; onLoadMore?():void }) {
   const [hover, setHover] = useState<{ hash: string; anchor: HTMLElement }>()
   const timer = useRef<ReturnType<typeof setTimeout>>()
   const cancelTimer = () => clearTimeout(timer.current)
@@ -934,27 +948,89 @@ export function CommitGraph({ sessionId, commits, expanded, files, onToggle, onO
     window.addEventListener('scroll', scroll, true)
     return () => { cancelTimer(); window.removeEventListener('scroll', scroll, true) }
   }, [])
-  return <div className="dvw-graph-list">{graphRows(commits).map(row => {
+  return <div className="dvw-graph-list" aria-busy={loading || undefined} onScroll={event=>{
+    const list = event.currentTarget
+    if (hasMore && !loading && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= GRAPH_HEIGHT * 4) onLoadMore?.()
+  }}>{graphRows(commits).map(row => {
     const opened=expanded===row.commit.hash
     const changedFiles = opened ? files.get(row.commit.hash) : undefined
     return <div className="dvw-graph-entry" data-expanded={opened} key={row.commit.hash}>
       <button className="dvw-graph-row" style={{height:GRAPH_HEIGHT}} aria-expanded={opened} onMouseEnter={e=>enter(row.commit.hash,e.currentTarget)} onFocus={e=>enter(row.commit.hash,e.currentTarget)} onBlur={leave} onMouseLeave={leave} onKeyDown={e=>{if(e.key==='Escape')closeHover()}} onClick={()=>{closeHover();onToggle(row.commit)}}><GraphTracks row={row}/><span className="dvw-graph-copy"><span className="dvw-graph-subject">{row.commit.subject}</span></span><Icon name={opened?'chevron-down':'chevron-right'}/></button>
-      {hover?.hash===row.commit.hash && <CommitHover key={row.commit.hash} sessionId={sessionId} commit={row.commit} anchor={hover.anchor} onEnter={cancelTimer} onLeave={leave} onClose={closeHover} onCopy={()=>void copyText(row.commit.hash)}/>}
+      {hover?.hash===row.commit.hash && <CommitHover key={row.commit.hash} sessionId={sessionId} repository={repository} commit={row.commit} anchor={hover.anchor} onEnter={cancelTimer} onLeave={leave} onClose={closeHover} onCopy={()=>void copyText(row.commit.hash)}/>}
       {changedFiles && changedFiles.length > 0 && <div className="dvw-commit-files" style={{paddingLeft:graphWidth(row)+7}}><GraphContinuation row={row}/><div className="dvw-commit-file-list">{changedFiles.map(file=><button className="dvw-commit-file" key={`${file.status}:${file.path}`} onClick={()=>onOpenFile(row.commit,file)}><FileIcon name={file.path.split('/').at(-1) ?? file.path} className="dvw-file-icon"/><span className="dvw-commit-file-name">{file.path.split('/').at(-1)}</span><span className="dvw-commit-file-dir">{file.path.split('/').slice(0,-1).join('/')}</span><span className="dvw-badge">{file.status}</span></button>)}</div></div>}
     </div>
-  })}</div>
+  })}{loading ? <div className="dvw-graph-loading" role="status">正在加载提交…</div> : hasMore && <button className="dvw-graph-more" onClick={onLoadMore}>加载更多提交</button>}</div>
 }
 
 function GitGroupHeader({ title, count, expanded, onToggle, children }: { title: string; count?: number; expanded: boolean; onToggle(): void; children?: ReactNode }) {
   return <div className="dvw-group-head"><button className="dvw-group-toggle" aria-expanded={expanded} onClick={onToggle}><Icon name={expanded?'chevron-down':'chevron-right'}/><span>{title}</span></button>{children}{count!==undefined&&<span className="dvw-count">{count}</span>}</div>
 }
 
-function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionId: string; preferences: CommitMessagePreferences; model?: CommitModelSelection; modelConfigured: boolean; modelAvailable: boolean; modelHint: string; onOpenFile(path: string): void; onDiff(key:string, diff:GitDiff|undefined, title?:string, sourcePath?:string, preview?:{commit:string;path:string}): void }) {
-  const [status, setStatus] = useState<GitStatus>(); const [commits,setCommits]=useState<GitCommit[]>([]); const [message, setMessage] = useState(''); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:true});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
+interface GitPanelProps {
+  visible: boolean
+  statusSlot: HTMLElement | null
+  sessionId: string
+  cwd?: string
+  preferences: CommitMessagePreferences
+  changesView: GitChangesView
+  setChangesView(value: GitChangesView): void
+  model?: CommitModelSelection
+  modelConfigured: boolean
+  modelAvailable: boolean
+  modelHint: string
+  onOpenFile(path: string): void
+  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: GitCommitPreview): void
+}
+
+function Git(props: GitPanelProps & {
+  repository?: GitRepository
+  multipleRepositories?: boolean
+  section?: 'all' | 'changes' | 'graph'
+  graphRepositories?: GitRepository[]
+  onSelectGraphRepository?(path: string): void
+  onGraphExpandedChange?(expanded: boolean): void
+  message: string
+  updateMessage(update: (previous: string) => string): void
+  onDiscover(): Promise<void>
+}) {
+  const { sessionId, repository } = props
+  const repositoryPath = repository?.path
+  const section = props.section ?? 'all'
+  const changesVisible = section !== 'graph'
+  const graphVisible = section !== 'changes'
+  const scope = { sessionId, repository: repositoryPath }
+  const { message, updateMessage } = props
+  const setMessage = (text: string) => updateMessage(() => text)
+  const clearSubmittedMessage = (submitted: string) => updateMessage(current => current.trim() === submitted ? '' : current)
+  const [status, setStatus] = useState<GitStatus>()
+  const workspacePathFor = (path: string) => {
+    if (!repositoryPath || repositoryPath === '.') return path
+    if (repositoryPath === '..' || repositoryPath.startsWith('../')) {
+      return relativeToWorkspace(props.cwd, `${status?.repository}/${path}`)
+    }
+    return `${repositoryPath}/${path}`
+  }
+  const showDiff: GitPanelProps['onDiff'] = (key, diff, title, sourcePath, preview) => {
+    const scopedKey = repositoryPath && repositoryPath !== '.'
+      ? (key.startsWith('commit:') ? 'commit:' : '') + JSON.stringify([repositoryPath, key])
+      : key
+    if (diff?.blame !== undefined && repositoryPath !== undefined) {
+      const scopedBlame = (source?: GitBlameSource) => source?.kind === 'commit' || source?.kind === 'index' || source?.kind === 'worktree'
+        ? { ...source, repository: repositoryPath } : source
+      diff = { ...diff, blame: {
+        original: scopedBlame(diff.blame.original),
+        modified: scopedBlame(diff.blame.modified),
+      } }
+    }
+    props.onDiff(scopedKey, diff, title, sourcePath && workspacePathFor(sourcePath), preview && { ...preview, repository: repositoryPath })
+  }
+  const [commits,setCommits]=useState<GitCommit[]>([]); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:section==='graph'||!props.multipleRepositories});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
+  useEffect(()=>{if(section==='graph')props.onGraphExpandedChange?.(expanded.graph)},[expanded.graph,props.onGraphExpandedChange,section])
+  const [branchMenuLocation, setBranchMenuLocation] = useState<'panel' | 'status'>('panel')
   const generation = useRef<AbortController>()
   useEffect(() => () => generation.current?.abort(), [])
   const [repositoryExpanded, setRepositoryExpanded] = useState(true)
-  const [tree, setTree] = useState(() => localStorage.getItem('dvw:git-tree') === 'true')
+  const tree = props.changesView === 'tree'
   const [sort, setSort] = useState<'path'|'name'|'status'>(() => {
     const saved = localStorage.getItem('dvw:git-sort')
     return saved === 'status' || saved === 'name' ? saved : 'path'
@@ -971,16 +1047,25 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     setToolsOpen(true)
   }
   const refreshVersion = useRef(0)
+  const commitPaging = useRef({ skip: 0, hasMore: false, loading: false })
+  const [hasMoreCommits, setHasMoreCommits] = useState(false)
+  const [loadingCommits, setLoadingCommits] = useState(false)
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current
+    // Refresh owns the next first page; any older append must now be ignored.
+    commitPaging.current = { skip: 0, hasMore: false, loading: true }
+    setHasMoreCommits(false)
+    setLoadingCommits(props.visible)
     try {
       const [nextStatus, nextCommits] = await Promise.all([
-        api<GitStatus>('git.status',{sessionId:props.sessionId}),
-        props.visible ? api<GitCommit[]>('git.action',{sessionId:props.sessionId,action:'log'}) : Promise.resolve([]),
+        api<GitStatus>('git.status',{sessionId, repository:repositoryPath}),
+        props.visible && graphVisible ? api<GitCommit[]>('git.action',{sessionId, repository:repositoryPath,action:'log',skip:0}) : Promise.resolve([]),
       ])
       if (version === refreshVersion.current) {
         setStatus(nextStatus)
         setCommits(nextCommits)
+        commitPaging.current = { skip: nextCommits.length, hasMore: nextCommits.length === GIT_LOG_PAGE_SIZE, loading: false }
+        setHasMoreCommits(commitPaging.current.hasMore)
       }
     } catch (error) {
       if (version !== refreshVersion.current) return
@@ -990,20 +1075,55 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
       } else {
         setActionError(gitActionErrorNotice('refresh', error))
       }
+    } finally {
+      if (version === refreshVersion.current) {
+        commitPaging.current.loading = false
+        setLoadingCommits(false)
+      }
     }
-  }, [props.sessionId, props.visible])
+  }, [sessionId, repositoryPath, props.visible, graphVisible])
+  const loadMoreCommits = async () => {
+    const page = commitPaging.current
+    if (!props.visible || !graphVisible || page.loading || !page.hasMore) return
+    const version = refreshVersion.current
+    page.loading = true
+    setLoadingCommits(true)
+    try {
+      const rows = await api<GitCommit[]>('git.action', { sessionId, repository: repositoryPath, action: 'log', skip: page.skip })
+      if (version !== refreshVersion.current) return
+      setCommits(current => {
+        if (version !== refreshVersion.current) return current
+        const seen = new Set(current.map(commit => commit.hash))
+        return [...current, ...rows.filter(commit => {
+          if (seen.has(commit.hash)) return false
+          seen.add(commit.hash)
+          return true
+        })]
+      })
+      page.skip += rows.length
+      page.hasMore = rows.length === GIT_LOG_PAGE_SIZE
+      setHasMoreCommits(page.hasMore)
+    } catch (error) {
+      if (version === refreshVersion.current) setActionError(gitActionErrorNotice('refresh', error))
+    } finally {
+      if (version === refreshVersion.current) {
+        page.loading = false
+        setLoadingCommits(false)
+      }
+    }
+  }
   const refreshDebounced = useDebouncedCallback(refresh, 500)
   useEffect(()=>{void refresh();return()=>{refreshVersion.current++}},[refresh])
   useEffect(()=>{const fn=()=>refreshDebounced();window.addEventListener('dvw-files-changed',fn);return()=>window.removeEventListener('dvw-files-changed',fn)},[refreshDebounced])
-  const action = async (name: string, path?: string, value?: string) => { setBusy(true);setActionError(undefined);try { const result = await api<GitStatus | GitDiff>('git.action',{sessionId:props.sessionId,action:name,path,value}); if(name==='diff'&&'diff'in result){const key=path??'';props.onDiff(value==='staged'?`staged:${key}`:key,result,key.split('/').at(-1)??key,key)} else {setStatus(result as GitStatus);await refresh();window.dispatchEvent(new Event('dvw-files-changed'))} return true } catch(error){setActionError(gitActionErrorNotice(name,error,changed.length>0));return false}finally{setBusy(false)} }
+  const action = async (name: string, path?: string, value?: string) => { setBusy(true);setActionError(undefined);try { const result = await api<GitStatus | GitDiff>('git.action',{...scope,action:name,path,value}); if(name==='diff'&&'diff'in result){const key=path??'';showDiff(value==='staged'?`staged:${key}`:key,result,key.split('/').at(-1)??key,key)} else {setStatus(result as GitStatus);await refresh();if(name==='clone')await props.onDiscover();window.dispatchEvent(new Event('dvw-files-changed'))} return true } catch(error){setActionError(gitActionErrorNotice(name,error,changed.length>0));return false}finally{setBusy(false)} }
   useEffect(()=>{if(!branchMenu)return;const close=()=>setBranchMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[branchMenu])
   useEffect(()=>{if(!commitMenu)return;const close=()=>setCommitMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[commitMenu])
   useEffect(()=>{if(actionError===undefined)return;const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setActionError(undefined)};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape)},[actionError])
-  const openBranchMenu=async()=>{if(branchMenu){setBranchMenu(false);return}setBusy(true);setActionError(undefined);try{setBranches(await api<GitBranch[]>('git.action',{sessionId:props.sessionId,action:'branch.list'}));setBranchMenu(true)}catch(error){setActionError(gitActionErrorNotice('branch.list',error))}finally{setBusy(false)}}
-  const switchBranch=async(name:string)=>{if(name===status?.branch){setBranchMenu(false);return}setBusy(true);try{setStatus(await api<GitStatus>('git.action',{sessionId:props.sessionId,action:'branch.switch',value:name}));setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
-  const createBranch=async()=>{const name=newBranch.trim();if(name==='')return;setBusy(true);try{setStatus(await api<GitStatus>('git.action',{sessionId:props.sessionId,action:'branch.create',value:name}));setNewBranch('');setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
-  const toggleCommit=async(commit:GitCommit)=>{if(expandedCommit===commit.hash){setExpandedCommit(undefined);return}setExpandedCommit(commit.hash);if(commitFileMap.has(commit.hash))return;setBusy(true);setActionError(undefined);try{const files=await api<GitCommitFile[]>('git.action',{sessionId:props.sessionId,action:'commit.files',value:commit.hash});setCommitFileMap(current=>new Map(current).set(commit.hash,files))}catch(error){setActionError(gitActionErrorNotice('commit.files',error))}finally{setBusy(false)}}
-  const openCommitFile=async(commit:GitCommit,file:GitCommitFile)=>{const title=file.path.split('/').at(-1)??file.path;if(isPreviewDocumentPath(file.path)){props.onDiff(`commit:${commit.hash}:${file.path}`,undefined,title,file.path,{commit:commit.hash,path:file.path});return}setBusy(true);setActionError(undefined);try{const result=await api<GitDiff>('git.action',{sessionId:props.sessionId,action:'commit.file.diff',path:file.path,value:commit.hash});props.onDiff(`commit:${commit.hash}:${file.path}`,result,title,file.path)}catch(error){setActionError(gitActionErrorNotice('commit.file.diff',error))}finally{setBusy(false)}}
+  const openBranchMenu=async(location:'panel'|'status'='panel')=>{if(branchMenu&&branchMenuLocation===location){setBranchMenu(false);return}setBranchMenuLocation(location);setBusy(true);setActionError(undefined);try{setBranches(await api<GitBranch[]>('git.action',{...scope,action:'branch.list'}));setBranchMenu(true)}catch(error){setActionError(gitActionErrorNotice('branch.list',error))}finally{setBusy(false)}}
+  const switchBranch=async(name:string)=>{if(name===status?.branch){setBranchMenu(false);return}setBusy(true);try{setStatus(await api<GitStatus>('git.action',{...scope,action:'branch.switch',value:name}));setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
+  const createBranch=async()=>{const name=newBranch.trim();if(name==='')return;setBusy(true);try{setStatus(await api<GitStatus>('git.action',{...scope,action:'branch.create',value:name}));setNewBranch('');setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
+  const toggleCommit=async(commit:GitCommit)=>{if(expandedCommit===commit.hash){setExpandedCommit(undefined);return}setExpandedCommit(commit.hash);if(commitFileMap.has(commit.hash))return;setBusy(true);setActionError(undefined);try{const files=await api<GitCommitFile[]>('git.action',{...scope,action:'commit.files',value:commit.hash});setCommitFileMap(current=>new Map(current).set(commit.hash,files))}catch(error){setActionError(gitActionErrorNotice('commit.files',error))}finally{setBusy(false)}}
+  const openCommitFile=async(commit:GitCommit,file:GitCommitFile)=>{const title=file.path.split('/').at(-1)??file.path;if(isPreviewDocumentPath(file.path)){showDiff(`commit:${commit.hash}:${file.path}`,undefined,title,file.path,{commit:commit.hash,path:file.path});return}setBusy(true);setActionError(undefined);try{const result=await api<GitDiff>('git.action',{...scope,action:'commit.file.diff',path:file.path,value:commit.hash});showDiff(`commit:${commit.hash}:${file.path}`,result,title,file.path)}catch(error){setActionError(gitActionErrorNotice('commit.file.diff',error))}finally{setBusy(false)}}
   const generateMessage = async () => {
     if (generation.current) {
       generation.current.abort()
@@ -1018,7 +1138,7 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     setActionError(undefined)
     try {
       const selection = props.modelConfigured ? {provider:props.model.provider, model:props.model.model} : {}
-      const result = await api<{message:string}>('git.commitMessage', {sessionId:props.sessionId, ...selection, ...props.preferences}, controller.signal)
+      const result = await api<{message:string}>('git.commitMessage', {...scope, ...selection, ...props.preferences}, controller.signal)
       if (!controller.signal.aborted) setMessage(result.message)
     } catch (error) {
       if (!controller.signal.aborted) setActionError(gitActionErrorNotice('commitMessage', error))
@@ -1033,7 +1153,7 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     if(value==='')return false
     if(name==='commit'&&staged.length===0){setActionError(noStagedCommitNotice(changed.length>0));return false}
     const complete=await action(name,undefined,value)
-    if(complete)setMessage('')
+    if(complete)clearSubmittedMessage(value)
     return complete
   }
   const commitThen=async(next:'push'|'sync')=>{setCommitMenu(false);if(await commitChanges())await action(next)}
@@ -1042,14 +1162,14 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     if(value==='')return
     setActionError(undefined)
     if(!await action('stage.all'))return
-    if(await action('commit',undefined,value))setMessage('')
+    if(await action('commit',undefined,value))clearSubmittedMessage(value)
   }
   const renderChange=(change:GitStatus['changes'][number],group:'staged'|'worktree')=><div className="dvw-change" key={`${group}:${change.path}`} onClick={()=>void action('diff',change.path,change.untracked?'untracked':group)}><FileIcon name={change.path.split('/').at(-1) ?? change.path}/><span className="dvw-change-path" title={change.path}>{change.path.split('/').at(-1)}{!tree&&<small>{change.path.split('/').slice(0,-1).join('/')}</small>}</span><button className="dvw-icon" title="文件历史与逐行归属" onClick={event=>{event.stopPropagation();openTools({path:change.path})}}><Icon name="history"/></button><button className="dvw-icon" title={group==='staged'?'取消暂存':'暂存更改'} onClick={event=>{event.stopPropagation();void action(group==='staged'?'unstage':'stage',change.path)}}><Icon name={group==='staged'?'remove':'add'}/></button>{group==='worktree'&&<button className="dvw-icon" title="放弃更改" onClick={event=>{event.stopPropagation();if(confirm(`放弃 ${change.path} 的更改？此操作无法撤销。`))void action('discard',change.path,change.untracked?'untracked':undefined)}}><Icon name="discard"/></button>}<span className="dvw-badge">{change.untracked?'U':group==='staged'?change.index:change.worktree}</span></div>
   const branchPicker = status && branchMenu && <div className="dvw-branch-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><div className="dvw-branch-current">当前分支：{status.branch}</div><div className="dvw-branch-list">{branches.map(branch=><button key={branch.name} role="menuitem" data-active={branch.name===status.branch} disabled={busy||branch.worktree!==undefined} title={branch.worktree!==undefined?`已在工作树 ${branch.worktree} 中检出`:undefined} onClick={()=>void switchBranch(branch.name)}><Icon name={branch.name===status.branch?'check':'git-branch'}/><span>{branch.name}</span>{branch.worktree!==undefined&&<span className="dvw-branch-worktree">工作树</span>}</button>)}</div><div className="dvw-branch-create"><input className="dvw-input" value={newBranch} placeholder="新分支名称" onChange={event=>setNewBranch(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();void createBranch()}}}/><button className="dvw-icon dvw-branch-create-button" title="创建并切换分支" disabled={busy||!newBranch.trim()} onClick={()=>void createBranch()}><Icon name="add"/></button></div></div>
   const remote = () => openTools({view:'remote'})
   const discardAll = () => { if (confirm('放弃所有已跟踪和未跟踪的更改？此操作无法撤销。')) void action('discard.all') }
   const commands: ScmCommand[] = [
-    { label: tree ? '以列表形式查看' : '以树形式查看', run: () => { setTree(!tree); localStorage.setItem('dvw:git-tree',String(!tree)) } },
+    { label: tree ? '以列表形式查看' : '以树形式查看', run: () => props.setChangesView(tree ? 'list' : 'tree') },
     { label: '查看和排序', children: ([['path','路径'],['name','名称'],['status','状态']] as const).map(([key,label]) => ({label:(sort===key?'✓ ':'')+label, run:()=>{setSort(key);localStorage.setItem('dvw:git-sort',key)}})) },
     { label:'拉取', divider:true, run:()=>void action('pull') }, { label:'推送', run:()=>void action('push') },
     { label:'克隆…', run:()=>setCloneOpen(true) },
@@ -1061,43 +1181,48 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     { label:'远程', children:[{label:'抓取所有远端',run:()=>void action('fetch')},{label:'同步与分支…',run:remote}] },
     { label:'存储', run:()=>openTools({view:'stash'}) }, { label:'标记', children:[
       {label:'创建标记…',run:()=>setCreatingTag(true)},
-      {label:'列出标记',run:()=>{void api<string[]>('git.action',{sessionId:props.sessionId,action:'refs'}).then(refs=>setGitOutput(refs.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10)).join('\n')||'没有标记')).catch(error=>setActionError(gitActionErrorNotice('refs',error))) }}
+      {label:'列出标记',run:()=>{void api<string[]>('git.action',{...scope,action:'refs'}).then(refs=>setGitOutput(refs.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10)).join('\n')||'没有标记')).catch(error=>setActionError(gitActionErrorNotice('refs',error))) }}
     ] },
-    { label:'显示 Git 输出', divider:true, run:()=>{void api<string>('git.action',{sessionId:props.sessionId,action:'output'}).then(setGitOutput).catch(error=>setActionError(gitActionErrorNotice('output',error)))} },
+    { label:'显示 Git 输出', divider:true, run:()=>{void api<string>('git.action',{...scope,action:'output'}).then(setGitOutput).catch(error=>setActionError(gitActionErrorNotice('output',error)))} },
     { label:'打开提交消息编辑器',run:()=>setEditingMessage(true) },
     { label:'Git 工具',run:()=>openTools() },
   ]
+  const changesPane = !changesVisible || status === undefined ? null : <section className="dvw-scm-changes" data-expanded={repositoryExpanded}>
+    <div className="dvw-scm-head">
+      <button className="dvw-group-toggle" aria-expanded={repositoryExpanded} title={props.multipleRepositories?`${repository?.name} (${repositoryPath})`:repository?.name} onClick={()=>setRepositoryExpanded(!repositoryExpanded)}><Icon name={repositoryExpanded?'chevron-down':'chevron-right'}/>{props.multipleRepositories&&<Icon name="repo"/>}<span className="dvw-scm-repository-name">{props.multipleRepositories?repository?.name:'提交'}</span></button>
+      {props.multipleRepositories&&<button className="dvw-icon" title={`切换分支（${status?.branch}）`} aria-label={`${repository?.name}：切换分支，当前 ${status?.branch}`} aria-haspopup="menu" aria-expanded={branchMenu&&branchMenuLocation==='panel'} disabled={busy} onClick={()=>void openBranchMenu()}><Icon name="git-branch"/></button>}
+      <button className="dvw-icon" title="提交" disabled={busy||!message.trim()} onClick={()=>void commitChanges()}><Icon name="check"/></button>
+      <button className="dvw-icon" title="刷新" disabled={busy} onClick={refresh}><Icon name="refresh"/></button>
+      <button className="dvw-icon" title="Git 工具" onClick={()=>openTools()}><Icon name="tools"/></button>
+      <button className="dvw-icon" title="提交历史" onClick={()=>openTools({view:'history'})}><Icon name="history"/></button>
+      <button className="dvw-icon" title="编辑提交消息" onClick={()=>setEditingMessage(true)}><Icon name="edit"/></button>
+      <ScmMenu commands={commands}/>
+      {branchMenu&&branchMenuLocation==='panel'&&branchPicker}
+    </div>
+    {repositoryExpanded&&<>
+      <div className="dvw-commit"><div className="dvw-commit-box"><textarea ref={messageInput} className="dvw-textarea dvw-commit-input" rows={1} value={message} onChange={event=>setMessage(event.target.value)} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&message.trim()){event.preventDefault();void commitChanges()}}} placeholder={`消息 (${isMacPlatform()?'⌘':'Ctrl+'}Enter 提交)`}/><button className="dvw-commit-ai" disabled={!generating&&(busy||!props.modelAvailable||(status?.changes.length??0)===0)} aria-busy={generating} title={generating?'停止生成提交信息':props.modelAvailable?'根据当前更改生成提交信息':props.modelHint} aria-label={generating?'停止生成提交信息':'生成提交信息'} onClick={()=>void generateMessage()}>{generating?<span className="dvw-scm-stop" aria-hidden="true"/>:<Icon name="sparkle"/>}</button></div><div className="dvw-commit-actions"><button className="dvw-commit-button" disabled={busy||!message.trim()||(status?.changes.length??0)===0} title={staged.length===0?'没有已暂存的更改':'提交暂存的更改'} onClick={()=>void commitChanges()}><Icon name="check"/> 提交</button><button className="dvw-commit-more" disabled={busy||!message.trim()||(status?.changes.length??0)===0} aria-haspopup="menu" aria-expanded={commitMenu} title="更多提交操作" aria-label="更多提交操作" onClick={()=>setCommitMenu(value=>!value)}><Icon name="chevron-down"/></button>{commitMenu&&<div className="dvw-commit-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges()}}>提交</button><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges('commit.amend')}}>提交（修改）</button><div className="dvw-commit-menu-sep" role="separator"/><button role="menuitem" onClick={()=>void commitThen('push')}>提交和推送</button><button role="menuitem" onClick={()=>void commitThen('sync')}>提交和同步</button></div>}</div></div>
+      <div className="dvw-git">{(status?.operation||status?.changes.some(change=>change.conflicted))&&<button className="dvw-commit-file" onClick={()=>openTools({ view: 'conflicts' })}><Icon name="warning"/> 处理 Git 操作与冲突</button>}{staged.length>0&&<section><GitGroupHeader title="暂存的更改" count={staged.length} expanded={expanded.staged} onToggle={()=>setExpanded(value=>({...value,staged:!value.staged}))}><button className="dvw-icon" title="取消暂存所有更改" onClick={()=>void action('unstage.all')}><Icon name="remove"/></button></GitGroupHeader>{expanded.staged&&<ChangeList files={staged} tree={tree} sort={sort} renderFile={change=>renderChange(change,'staged')}/>}</section>}<section><GitGroupHeader title="更改" count={changed.length} expanded={expanded.changes} onToggle={()=>setExpanded(value=>({...value,changes:!value.changes}))}><button className="dvw-icon" title="放弃所有更改" onClick={discardAll}><Icon name="discard"/></button><button className="dvw-icon" title="暂存所有更改" onClick={()=>void action('stage.all')}><Icon name="add"/></button></GitGroupHeader>{expanded.changes&&<ChangeList files={changed} tree={tree} sort={sort} renderFile={change=>renderChange(change,'worktree')}/>}</section></div>
+    </>}
+  </section>
+  const graphPane = <section className="dvw-graph" hidden={section==='all'&&props.multipleRepositories&&!repositoryExpanded} data-expanded={expanded.graph}>
+    <GitGroupHeader title="图表" expanded={expanded.graph} onToggle={()=>setExpanded(value=>({...value,graph:!value.graph}))}>
+      {section==='graph'&&props.graphRepositories!==undefined&&<span className="dvw-graph-repository-picker"><span className="dvw-graph-repository-picker-label" aria-hidden="true">{repository?.name??''}</span><select className="dvw-graph-repository-select" aria-label="选择图表仓库" value={repositoryPath??''} onChange={event=>props.onSelectGraphRepository?.(event.target.value)}>{props.graphRepositories.map(row=><option key={row.path} value={row.path}>{row.name}</option>)}</select></span>}
+      <button className="dvw-icon" title="刷新提交图表" onClick={refresh}><Icon name="refresh"/></button>
+    </GitGroupHeader>
+    {expanded.graph&&<CommitGraph sessionId={sessionId} repository={repositoryPath} commits={commits} expanded={expandedCommit} files={commitFileMap} onToggle={commit=>void toggleCommit(commit)} onOpenFile={(commit,file)=>void openCommitFile(commit,file)} hasMore={hasMoreCommits} loading={loadingCommits} onLoadMore={()=>void loadMoreCommits()}/>}
+  </section>
   return <>
     {status && props.statusSlot && createPortal(<div className="dvw-scm-status">
-      <button className="dvw-branch" title="切换分支" aria-haspopup="menu" aria-expanded={branchMenu} onClick={()=>void openBranchMenu()}><Icon name="git-branch"/> <span className="dvw-status-branch-name">{status.branch}</span></button>
+      <button className="dvw-branch" title="切换分支" aria-haspopup="menu" aria-expanded={branchMenu&&branchMenuLocation==='status'} onClick={()=>void openBranchMenu('status')}><Icon name="git-branch"/> <span className="dvw-status-branch-name">{status.branch}</span></button>
       <button className="dvw-branch" title="同步更改（先拉取再推送）" disabled={busy} onClick={()=>void action('sync')}><Icon name="refresh"/> ↓{status.behind} ↑{status.ahead}</button>
-      {branchMenu&&branchPicker}
+      {branchMenu&&branchMenuLocation==='status'&&branchPicker}
     </div>,props.statusSlot)}
-    {props.visible&&<div className="dvw-side-head"><strong>源代码管理</strong>{!status&&<button className="dvw-icon" title="刷新" onClick={refresh}><Icon name="refresh"/></button>}</div>}
-    {props.visible&&status&&<ScmPanes split={repositoryExpanded && expanded.graph}>
-      <section className="dvw-scm-changes" data-expanded={repositoryExpanded}>
-      <div className="dvw-scm-head">
-        <button className="dvw-group-toggle" aria-expanded={repositoryExpanded} onClick={()=>setRepositoryExpanded(!repositoryExpanded)}><Icon name={repositoryExpanded?'chevron-down':'chevron-right'}/>提交</button>
-        <button className="dvw-icon" title="提交" disabled={busy||!message.trim()} onClick={()=>void commitChanges()}><Icon name="check"/></button>
-        <button className="dvw-icon" title="刷新" disabled={busy} onClick={refresh}><Icon name="refresh"/></button>
-        <button className="dvw-icon" title="Git 工具" onClick={()=>openTools()}><Icon name="tools"/></button>
-        <button className="dvw-icon" title="提交历史" onClick={()=>openTools({view:'history'})}><Icon name="history"/></button>
-        <button className="dvw-icon" title="编辑提交消息" onClick={()=>setEditingMessage(true)}><Icon name="edit"/></button>
-        <ScmMenu commands={commands}/>
-        {!props.statusSlot&&branchMenu&&branchPicker}
-      </div>
-      {repositoryExpanded&&<>
-      <div className="dvw-commit"><div className="dvw-commit-box"><textarea ref={messageInput} className="dvw-textarea dvw-commit-input" rows={1} value={message} onChange={event=>setMessage(event.target.value)} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&message.trim()){event.preventDefault();void commitChanges()}}} placeholder={`消息 (${isMacPlatform()?'⌘':'Ctrl+'}Enter 在“${status.branch}”提交)`}/><button className="dvw-commit-ai" disabled={!generating&&(busy||!props.modelAvailable||status.changes.length===0)} aria-busy={generating} title={generating?'停止生成提交信息':props.modelAvailable?'根据当前更改生成提交信息':props.modelHint} aria-label={generating?'停止生成提交信息':'生成提交信息'} onClick={()=>void generateMessage()}>{generating?<span className="dvw-scm-stop" aria-hidden="true"/>:<Icon name="sparkle"/>}</button></div><div className="dvw-commit-actions"><button className="dvw-commit-button" disabled={busy||!message.trim()||status.changes.length===0} title={staged.length===0?'没有已暂存的更改':'提交暂存的更改'} onClick={()=>void commitChanges()}><Icon name="check"/> 提交</button><button className="dvw-commit-more" disabled={busy||!message.trim()||status.changes.length===0} aria-haspopup="menu" aria-expanded={commitMenu} title="更多提交操作" aria-label="更多提交操作" onClick={()=>setCommitMenu(value=>!value)}><Icon name="chevron-down"/></button>{commitMenu&&<div className="dvw-commit-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges()}}>提交</button><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges('commit.amend')}}>提交（修改）</button><div className="dvw-commit-menu-sep" role="separator"/><button role="menuitem" onClick={()=>void commitThen('push')}>提交和推送</button><button role="menuitem" onClick={()=>void commitThen('sync')}>提交和同步</button></div>}</div></div>
-      <div className="dvw-git">{(status.operation||status.changes.some(change=>change.conflicted))&&<button className="dvw-commit-file" onClick={()=>openTools({ view: 'conflicts' })}><Icon name="warning"/> 处理 Git 操作与冲突</button>}{staged.length>0&&<section><GitGroupHeader title="暂存的更改" count={staged.length} expanded={expanded.staged} onToggle={()=>setExpanded(value=>({...value,staged:!value.staged}))}><button className="dvw-icon" title="取消暂存所有更改" onClick={()=>void action('unstage.all')}><Icon name="remove"/></button></GitGroupHeader>{expanded.staged&&<ChangeList files={staged} tree={tree} sort={sort} renderFile={change=>renderChange(change,'staged')}/>}</section>}<section><GitGroupHeader title="更改" count={changed.length} expanded={expanded.changes} onToggle={()=>setExpanded(value=>({...value,changes:!value.changes}))}><button className="dvw-icon" title="放弃所有更改" onClick={discardAll}><Icon name="discard"/></button><button className="dvw-icon" title="暂存所有更改" onClick={()=>void action('stage.all')}><Icon name="add"/></button></GitGroupHeader>{expanded.changes&&<ChangeList files={changed} tree={tree} sort={sort} renderFile={change=>renderChange(change,'worktree')}/>}</section></div>
-      </>}
-      </section>
-      <section className="dvw-graph" data-expanded={expanded.graph}>
-        <GitGroupHeader title="图表" expanded={expanded.graph} onToggle={()=>setExpanded(value=>({...value,graph:!value.graph}))}>
-          <button className="dvw-icon" title="刷新提交图表" onClick={refresh}><Icon name="refresh"/></button>
-        </GitGroupHeader>
-        {expanded.graph&&<CommitGraph sessionId={props.sessionId} commits={commits} expanded={expandedCommit} files={commitFileMap} onToggle={commit=>void toggleCommit(commit)} onOpenFile={(commit,file)=>void openCommitFile(commit,file)}/>}
-      </section>
-    </ScmPanes>}
+    {props.visible&&status&&(section==='graph'
+      ? graphPane
+      : <ScmPanes split={section==='all'&&!props.multipleRepositories&&repositoryExpanded&&expanded.graph} stacked={props.multipleRepositories}>
+        {changesVisible?changesPane:<></>}
+        {graphVisible?graphPane:<></>}
+      </ScmPanes>)}
     {(cloneOpen||creatingTag)&&<dialog className="dvw-scm-dialog" ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={()=>{setCloneOpen(false);setCreatingTag(false)}}>
       <form onSubmit={event=>{
         event.preventDefault()
@@ -1120,16 +1245,87 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
       {editingMessage?<textarea autoFocus className="dvw-textarea" value={message} onChange={event=>setMessage(event.target.value)}/>:<pre>{gitOutput}</pre>}
       <button onClick={()=>{setEditingMessage(false);setGitOutput(undefined);messageInput.current?.focus()}}>关闭</button>
     </dialog>}
-    {status&&toolsSelection&&<GitTools key={JSON.stringify(toolsSelection)} open={toolsOpen} sessionId={props.sessionId} status={status} selection={toolsSelection} onClose={()=>setToolsOpen(false)} onRefresh={refresh} onOpenFile={props.onOpenFile} onDiff={props.onDiff}/>}
+    {status&&toolsSelection&&<GitTools key={JSON.stringify(toolsSelection)} open={toolsOpen} sessionId={sessionId} repository={repositoryPath} status={status} selection={toolsSelection} onClose={()=>setToolsOpen(false)} onRefresh={refresh} onOpenFile={path=>props.onOpenFile(workspacePathFor(path))} onDiff={showDiff}/>}
     {actionError!==undefined&&createPortal(<div className="dvw-confirm-backdrop dvw-git-dialog-layer" role="presentation" onMouseDown={()=>setActionError(undefined)}><section className="dvw-confirm dvw-git-error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dvw-git-error-title" aria-describedby="dvw-git-error-message" onMouseDown={event=>event.stopPropagation()}><header className="dvw-git-error-head"><span className="dvw-git-error-mark" aria-hidden="true"><Icon name="git-commit"/></span><div><h2 id="dvw-git-error-title">{actionError.title}</h2><p id="dvw-git-error-message">{actionError.message}</p></div></header>{actionError.detail!==undefined&&<details className="dvw-git-error-detail"><summary>技术详情</summary><pre>{actionError.detail}</pre></details>}<footer><button autoFocus onClick={()=>setActionError(undefined)}>{actionError.canStageAll?'取消':'知道了'}</button>{actionError.canStageAll&&<button className="dvw-git-error-primary" onClick={()=>void stageAllAndCommit()}>暂存全部并提交</button>}</footer></section></div>,document.body)}
     {branchError!==undefined&&<div className="dvw-confirm-backdrop" role="presentation" onMouseDown={()=>setBranchError(undefined)}><section className="dvw-confirm" role="alertdialog" aria-modal="true" aria-labelledby="dvw-branch-error-title" onMouseDown={event=>event.stopPropagation()}><h2 id="dvw-branch-error-title">无法切换分支</h2><p className="dvw-branch-error-message">{branchError}</p><footer><button autoFocus onClick={()=>setBranchError(undefined)}>确定</button></footer></section></div>}
   </>
 }
 
 const ExplorerView = memo(Explorer)
-const GitView = memo(Git)
+const GitView = memo(function GitView(props: GitPanelProps) {
+  const [repositories, setRepositories] = useState<GitRepository[]>()
+  const [selected, setSelected] = useState<string>()
+  const [sharedGraphExpanded, setSharedGraphExpanded] = useState(true)
+  const [discoveryError, setDiscoveryError] = useState<string>()
+  const discovery = useRef<AbortController>()
+  const [drafts, setDrafts] = useState(() => new Map<string, string>())
+  const { sessionId } = props
+  const discover = useCallback(async () => {
+    discovery.current?.abort()
+    const controller = new AbortController()
+    discovery.current = controller
+    setDiscoveryError(undefined)
+    try {
+      const rows = await api<GitRepository[]>('git.repositories', { sessionId }, controller.signal)
+      if (controller.signal.aborted) return
+      if (!Array.isArray(rows)) throw new Error('宿主未返回 Git 仓库列表。')
+      setRepositories(rows)
+      setSelected(current => rows.find(row => row.path === current)?.path ?? rows[0]?.path)
+    } catch (error) {
+      if (!controller.signal.aborted) setDiscoveryError(error instanceof Error ? error.message : String(error))
+    }
+  }, [sessionId])
+  useEffect(() => {
+    if (!props.visible) return
+    void discover()
+    return () => discovery.current?.abort()
+  }, [discover, props.visible])
 
-export function Workbench({ service, browser, rightSidebar, nativeConversation, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
+  const repository = repositories?.find(row => row.path === selected) ?? repositories?.[0]
+  const draftKey = repository?.path ?? '.'
+  const updateMessage = (path: string, update: (previous: string) => string) => setDrafts(current => {
+    const previous = current.get(path) ?? ''
+    const message = update(previous)
+    if (message === previous) return current
+    const next = new Map(current)
+    if (message === '') next.delete(path)
+    else next.set(path, message)
+    return next
+  })
+  return <>
+    {props.visible && <>
+      <div className="dvw-side-head dvw-scm-title"><strong>源代码管理</strong>
+        <button type="button" className="dvw-icon" title="刷新 Git 仓库" aria-label="刷新 Git 仓库" onClick={() => void discover()}><Icon name="refresh"/></button>
+      </div>
+      {repositories === undefined && discoveryError === undefined && <div className="dvw-message" role="status">正在查找 Git 仓库…</div>}
+      {discoveryError && <div className="dvw-error" role="alert">{discoveryError}</div>}
+      {repositories?.length === 0 && <div className="dvw-message">当前工作区没有 Git 仓库。</div>}
+    </>}
+    {repositories !== undefined && repositories.length > 1 ? (
+      <ScmPanes split={sharedGraphExpanded} hidden={!props.visible}>
+        <div className="dvw-scm-repository-panels">
+          {repositories.map(row => <section className="dvw-scm-repository" key={row.path} data-repository={row.path}
+            data-active={row.path === repository?.path} aria-label={`Git 仓库：${row.name}（${row.path}）`}
+            onPointerDownCapture={()=>setSelected(row.path)} onFocusCapture={()=>setSelected(row.path)}>
+            <Git {...props} repository={row} multipleRepositories section="changes"
+              statusSlot={row.path===repository?.path?props.statusSlot:null}
+              message={drafts.get(row.path)??''} updateMessage={update=>updateMessage(row.path,update)} onDiscover={discover}/>
+          </section>)}
+        </div>
+        <div className="dvw-scm-shared-graph-host">
+          <Git {...props} key={`graph:${repository?.path}`} repository={repository} multipleRepositories section="graph"
+            visible={props.visible} statusSlot={null} graphRepositories={repositories}
+            onSelectGraphRepository={setSelected} onGraphExpandedChange={setSharedGraphExpanded}
+            message="" updateMessage={()=>{}} onDiscover={discover}/>
+        </div>
+      </ScmPanes>
+    ) : repositories?.length !== 0 && <Git {...props} key={draftKey} section="all"
+      visible={props.visible && (repositories !== undefined || discoveryError !== undefined)}
+      repository={repository} message={drafts.get(draftKey) ?? ''} updateMessage={update=>updateMessage(draftKey,update)} onDiscover={discover}/>}
+  </>
+})
+
+export function Workbench({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; nativeConversationInput?: ConversationReferenceInput; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
   const [snapshot, setSnapshot] = useState(() => service.getSnapshot()); const [panels, setPanels] = useState(() => service.getPanels())
   // Paths the host declined to watch; shown so a missing notification is never a mystery.
   const [watchSkipped, setWatchSkipped] = useState<Array<{ path: string; reason: string }>>([])
@@ -1224,6 +1420,7 @@ export function Workbench({ service, browser, rightSidebar, nativeConversation, 
     const saved = storedValue(GIT_DIFF_MODE_KEY)
     return saved === 'inline' || saved === 'split' ? saved : undefined
   })
+  const [gitChangesView, setGitChangesView] = useState<GitChangesView>(() => storedValue('dvw:git-tree') === 'true' ? 'tree' : 'list')
   const [gitLineBlame, setGitLineBlame] = useState(() => localStorage.getItem('dvw:git-line-blame') !== 'false')
   const defaultDiffMode = gitDiffStyle === 'ribbon' ? 'split' : 'inline'
   const diffMode = preferredDiffMode ?? defaultDiffMode
@@ -1274,25 +1471,44 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const floating=openMode==='floating'
   const useConversationSidebar=useNativeConversationAvailable(nativeConversation)
   const sidebarConversation=useNativeConversation(nativeConversation, sessionId)
+  const [conversationRequest,setConversationRequest]=useState<{sessionId: string; settled: boolean}>()
   const sidebarConversationShown=useConversationSidebar&&sidebarConversation!==undefined&&!dshTabActive
-  const [conversationRequest,setConversationRequest]=useState<{sessionId: string}>()
+    &&(conversationRequest?.sessionId===sessionId||sidebarConversation.floating)
+  useEffect(()=>{
+    const request=(event:Event)=>{
+      const detail=(event as CustomEvent<{sessionId:string}>).detail
+      if(detail?.sessionId!==undefined)setConversationRequest({sessionId:detail.sessionId,settled:false})
+    }
+    window.addEventListener('dvw-workbench-native-conversation-request',request)
+    return()=>window.removeEventListener('dvw-workbench-native-conversation-request',request)
+  },[])
   const conversationFocus=useRef<{ sessionId: string; target: 'editor' | 'sidebar' }>()
   const presentNativeSidebar=nativeSidebar.present
   useLayoutEffect(()=>{
-    if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating)presentNativeSidebar()
-  },[snapshot.visible,sidebarConversationShown,sidebarConversation,presentNativeSidebar])
+    if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating
+      &&conversationRequest?.sessionId===sessionId)presentNativeSidebar()
+  },[snapshot.visible,sidebarConversationShown,sidebarConversation,presentNativeSidebar,conversationRequest,sessionId])
   useEffect(()=>{
     if(!useConversationSidebar||!snapshot.visible||sessionId===undefined||dshTabActive||!nativeSidebar.ready)return
     try{
-      if(conversationRequest?.sessionId===sessionId){
-        setConversationRequest(undefined)
+      if(conversationRequest?.sessionId===sessionId&&!conversationRequest.settled&&sidebarConversation!==undefined
+        &&(sidebarConversation.floating||nativeSidebar.shown)){
         nativeConversation?.open(sessionId)
+        setConversationRequest(current=>current?.sessionId===sessionId?{...current,settled:true}:current)
       }
     }catch(error){setError(error instanceof Error?error.message:String(error))}
-  },[useConversationSidebar,snapshot.visible,sessionId,dshTabActive,nativeSidebar.ready,nativeSidebar.shown,conversationRequest,nativeConversation])
+  },[useConversationSidebar,snapshot.visible,sessionId,dshTabActive,nativeSidebar.ready,nativeSidebar.shown,conversationRequest,sidebarConversation,nativeConversation])
   useEffect(()=>{
     setConversationRequest(request=>request?.sessionId===sessionId&&snapshot.visible?request:undefined)
   },[sessionId,snapshot.visible])
+  useEffect(()=>{
+    if(!conversationRequest?.settled||sidebarConversation?.floating||nativeSidebar.shown)return
+    // Focusing a sidebar tab can briefly replace its host column. Keep the
+    // requested conversation authoritative until the dock has had time to settle.
+    const timer=window.setTimeout(()=>setConversationRequest(current=>
+      current?.sessionId===sessionId&&current?.settled?undefined:current),400)
+    return()=>window.clearTimeout(timer)
+  },[conversationRequest,nativeSidebar.shown,sidebarConversation?.floating])
   useEffect(()=>writeOpenMode(openMode),[openMode])
   const overlayRef=useRef<HTMLDivElement>(null)
   const [floatFullscreen,setFloatFullscreen]=useState(false)
@@ -1304,10 +1520,14 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const nativeLayout=fitNativeSidebarLayout({
     viewportWidth:floating&&!floatMax&&!floatFullscreen?floatRect.width-2:viewport.width,
     dockWidth:floating?0:nativeSidebar.width,sideWidth,chatWidth,minChatWidth:DSH_CHAT_MIN_WIDTH,
-    chatVisible:!sidebarConversationShown&&chatVisible&&!dshTabActive&&dockedConversation===undefined,
+    chatVisible:chatVisible&&!dshTabActive&&dockedConversation===undefined,
     sideVisible:primarySideVisible,editorVisible:editorHasContent,
   })
-  const chatSuppressedBySidebar=!sidebarConversationShown&&nativeSidebar.shown&&(nativeSidebar.fullscreen||floating||!nativeLayout.chatFits)
+  // A native dock without enough room should replace the resident conversation
+  // only on the legacy fallback path. Closing the dock here also destroys the
+  // native conversation surface that `showConversation` is about to request.
+  const chatSuppressedBySidebar=!useConversationSidebar&&!sidebarConversationShown&&nativeSidebar.shown
+    &&(nativeSidebar.fullscreen||floating||!nativeLayout.chatFits)
   const sideWidthLimit=Math.min(640,nativeLayout.sideLimit)
   const chatWidthLimit=nativeLayout.chatLimit
   const resizeSide = (width: number) => {
@@ -1422,12 +1642,12 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const leaveDshPanel=useCallback(()=>{const wasActive=dshTabActiveRef.current;setDshTabActive(false);if(wasActive)restoreConversationRef.current?.()},[])
   const conversationTabGroup = dockedConversation?.group
   const requestConversationSidebar=useCallback(()=>{
-    if(sessionId!==undefined)setConversationRequest({sessionId})
+    if(sessionId!==undefined)setConversationRequest({sessionId,settled:false})
   },[sessionId])
   const showConversation=useCallback(()=>{
     if(chatSuppressedBySidebar)dismissNativeSidebar()
     setDshTabActive(false)
-    setChatVisible(true)
+    if(!useConversationSidebar)setChatVisible(true)
     if (conversationTabGroup !== undefined) {
       focusGroup(conversationTabGroup)
       setConversationTab(tab => tab && { ...tab, active: true })
@@ -1436,11 +1656,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const toggleConversation=useCallback(()=>{
     if(dshTabActiveRef.current&&dshTabIdRef.current!==undefined||chatSuppressedBySidebar||conversationTabGroup!==undefined){
       showConversation()
-    }else if(sidebarConversationShown&&useConversationSidebar&&sessionId!==undefined){
-      nativeConversation?.close(sessionId)
-      setChatVisible(false)
     }else setChatVisible(value=>!value)
-  },[chatSuppressedBySidebar,conversationTabGroup,showConversation,useConversationSidebar,sessionId,sidebarConversationShown,nativeConversation])
+  },[chatSuppressedBySidebar,conversationTabGroup,showConversation])
   const removeConversationTab=useCallback(()=>{
     const group=groups.find(row=>row.id===conversationTabGroup)
     if(group!==undefined&&group.tabs.length===0&&groups.length>1){
@@ -1602,6 +1819,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   useEffect(()=>localStorage.setItem('dvw:primary-side-visible',primarySideVisible?'open':'closed'),[primarySideVisible])
   useEffect(()=>localStorage.setItem('dvw:status-bar-visible',statusVisible?'open':'closed'),[statusVisible])
   useEffect(()=>localStorage.setItem('dvw:git-diff-style',gitDiffStyle),[gitDiffStyle])
+  useEffect(()=>{try{localStorage.setItem('dvw:git-tree',String(gitChangesView === 'tree'))}catch{/* Browser privacy settings may deny storage. */}},[gitChangesView])
   useEffect(()=>localStorage.setItem('dvw:git-line-blame',String(gitLineBlame)),[gitLineBlame])
   useEffect(()=>localStorage.setItem('dvw:font-size',String(fontSize)),[fontSize])
   useEffect(()=>{try{localStorage.setItem('dvw:editor-minimap',minimap?'on':'off')}catch{/* Browser privacy settings may deny storage. */}},[minimap])
@@ -1653,7 +1871,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     void document.exitFullscreen?.().catch(()=>{})
   },[floating,snapshot.visible])
   const [conversationRoot, setConversationRoot] = useState<HTMLElement | null>(null)
-  const activeConversationRoot=sidebarConversationShown&&dockedConversation===undefined?sidebarConversation.root:conversationRoot
+  // Native-sidebar conversations and the resident workbench chat are independent
+  // presentation slots. Once the native surface exists, references belong there
+  // even during the short interval before the dock has finished expanding.
+  const activeConversationRoot=useConversationSidebar&&dockedConversation===undefined
+    &&(sidebarConversationShown||nativeSidebar.shown)
+    ?sidebarConversation?.root
+    :conversationRoot
+  useEffect(() => synchronizeDshComposerSurfaces([conversationRoot, sidebarConversation?.root]), [
+    conversationRoot,
+    sidebarConversation?.root,
+    sidebarConversationShown,
+    snapshot.visible,
+  ])
   useEffect(()=>{
     const request=conversationFocus.current
     if(request===undefined)return
@@ -1707,28 +1937,79 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       setSshChat({ session: sessionId, status })
     }
   }, [sessionId])
-  const addToDsh=useCallback((reference:string|DshReferenceInsert)=>{
+  const pendingLocalDshInserts=useRef(new Map<string,number>())
+  const addToDsh=useCallback((reference:DshDraftInsert)=>{
+    const key=`${sessionId??''}\0${JSON.stringify(reference)}`
+    const now=performance.now()
+    const previous=pendingLocalDshInserts.current.get(key)
+    if(previous!==undefined&&now-previous<250)return
+    pendingLocalDshInserts.current.set(key,now)
+    if(pendingLocalDshInserts.current.size>32)
+      for(const [candidate,at] of pendingLocalDshInserts.current)
+        if(now-at>=250)pendingLocalDshInserts.current.delete(candidate)
+    const directReferences=typeof reference==='string'||'references' in reference
+      ?undefined
+      :Array.isArray(reference)?reference:[reference]
+    if(directReferences&&sessionId&&nativeConversationInput?.addReferences(sessionId,directReferences)){
+      // The official input shell is shared by every conversation surface. A
+      // direct write avoids the resident/sidebar hand-off race and leaves the
+      // left-hand conversation presentation untouched.
+      const roots = [activeConversationRoot, conversationRoot, sidebarConversation?.root]
+        .filter((root, index, all): root is HTMLElement =>
+          root instanceof HTMLElement && root.isConnected && all.indexOf(root) === index)
+      if (roots.length > 1) requestAnimationFrame(() => {
+        const composerText = (root: HTMLElement) => {
+          const composer = findDshComposer(root)
+          return composer instanceof HTMLTextAreaElement ? composer.value : composer?.textContent ?? ''
+        }
+        const source = roots.find(root => directReferences.some(reference =>
+          composerText(root).includes(reference.label))) ?? roots[0]
+        if (source !== undefined) {
+          for (const target of roots) if (target !== source) copyDshComposer(source, target)
+        }
+      })
+      if(useConversationSidebar&&!sidebarConversationShown&&!nativeSidebar.shown)requestConversationSidebar()
+      return
+    }
     showConversation()
     let frames=0
+    let guarded=false
     const attempt=async()=>{
       const target=referenceTarget.current
       if(!target.visible||target.sessionId!==sessionId)return
       if(target.root?.isConnected||!target.strict){
+        if(!guarded&&target.root?.isConnected){
+          const now=performance.now()
+          const pending=pendingDshInserts.get(target.root)??new Map<string,number>()
+          const previous=pending.get(key)
+          if(previous!==undefined&&now-previous<250)return
+          pending.set(key,now)
+          if(pending.size>32)
+            for(const [candidate,at] of pending)
+              if(now-at>=250)pending.delete(candidate)
+          pendingDshInserts.set(target.root,pending)
+          guarded=true
+        }
         if(await insertIntoDshComposer(reference,target.root?.isConnected?target.root:undefined))return
       }
       if(++frames<60)requestAnimationFrame(()=>void attempt())
       else alert('DSH 对话输入框当前不可用，请先选择会话或等待当前回复结束。')
     }
     requestAnimationFrame(()=>void attempt())
-  },[showConversation,sessionId])
+  },[activeConversationRoot,conversationRoot,nativeConversationInput,nativeSidebar.shown,requestConversationSidebar,showConversation,sidebarConversation?.root,sidebarConversationShown,sessionId,useConversationSidebar])
+  const localChatTarget = useRef(sshChatStatus?.target)
+  localChatTarget.current = sshChatStatus?.target
+  const addLocalReferences = useCallback((references: DshDraftInsert) => {
+    if (localChatTarget.current !== undefined) {
+      setError('当前 DSH 对话指向 SSH 工作区。请切换到本地工作区再添加本地文件。')
+      return
+    }
+    addToDsh(references)
+  }, [addToDsh])
   const addReferenceToDsh = useCallback((path: string, options: DshReferenceOptions) => {
     const remote = remoteFileParts(path)
     if (remote === undefined) {
-      if (sshChatStatus?.target !== undefined) {
-        setError('当前 DSH 对话指向 SSH 工作区。请切换到本地工作区再添加本地文件。')
-        return
-      }
-      addToDsh(dshReferenceInsert(path, options))
+      addLocalReferences([dshReferenceInsert(path, options)])
       return
     }
     if (!sshChatStatus?.available) {
@@ -1746,8 +2027,36 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     void selectSshChat(remote.connectionId).then(() => {
       addToDsh(dshReferenceInsert(remote.remotePath, options))
     }).catch(error => setError(error instanceof Error ? error.message : String(error)))
-  }, [addToDsh, selectSshChat, sshChatStatus])
-  const addEntryToDsh = useCallback((path: string, directory: boolean) => addReferenceToDsh(path, { directory }), [addReferenceToDsh])
+  }, [addToDsh, addLocalReferences, selectSshChat, sshChatStatus])
+  const addEntriesToDsh = useCallback((entries: readonly Pick<FileEntry, 'path' | 'kind'>[]) => {
+    addLocalReferences(entries.map(entry => dshReferenceInsert(entry.path, { directory: entry.kind === 'directory' })))
+  }, [addLocalReferences])
+  const askAboutTerminalSelection = async (text: string) => {
+    if (!workspace || !sessionId) return
+    const locations = terminalFileLocations(text, workspace.cwd)
+    const paths = [...new Set(locations.map(location => location.path))]
+    const revision = sshChatRevision.current
+    const existing = new Set(paths.length
+      ? await api<string[]>('fs.existingFiles', { sessionId, paths }, AbortSignal.timeout(3000), { retry: false }).catch(() => [])
+      : [])
+    const target = referenceTarget.current
+    if (!target.visible || target.sessionId !== sessionId || sshChatRevision.current !== revision) return
+    const references = new Map<string, ReturnType<typeof dshReferenceInsert>>()
+    for (const { path, line } of locations) {
+      if (!existing.has(path)) continue
+      const chip = dshReferenceInsert(path, { lines: { startLine: line, endLine: line } })
+      references.set(chip.ref, chip)
+    }
+    addLocalReferences({ text, references: [...references.values()] })
+  }
+  const askAboutProblem = ({ path, marker }: Problem) => {
+    const { startLineNumber, startColumn, endLineNumber, source, message } = marker
+    const location = `${path}:${startLineNumber}:${startColumn}`
+    addLocalReferences({
+      text: `${location}${source ? ` [${source}]` : ''}\n${message}`,
+      references: [dshReferenceInsert(path, { lines: { startLine: startLineNumber, endLine: endLineNumber } })],
+    })
+  }
   const openForWorkspace=(path:string,line?:number,column?:number,highlight?:string,focusOnReveal=true,endLine?:number)=>{
     // HTML is a page, not source: hand it to the configured browser so its assets resolve.
     if(line===undefined&&!path.startsWith('diff:')&&/\.html?$/i.test(path)){void openSiteFile(path);return}
@@ -2309,17 +2618,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     window.addEventListener('keydown',keydown,true)
     return()=>window.removeEventListener('keydown',keydown,true)
   },[service,snapshot.visible])
-  const openCommitPreview=useCallback((commit:string,path:string,title?:string)=>{
-    const key=`commit-file:${commit}:${path}`
-    const url=`/dsh-vscode/file?sessionId=${encodeURIComponent(sessionId??'')}&path=${encodeURIComponent(path)}&commit=${encodeURIComponent(commit)}`
+  const openCommitPreview=useCallback(({commit,path,repository}:GitCommitPreview,title?:string,sourcePath=path)=>{
+    const key=`commit-file:${JSON.stringify([repository,commit,path])}`
+    const params=new URLSearchParams({sessionId:sessionId??'',path,commit})
+    if (repository !== undefined) params.set('repository',repository)
+    const url=`/dsh-vscode/file?${params}`
     const image=IMAGE_PREVIEW_FILE.test(path)
     const documentPreview=documentPreviewKind(path)
-    setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title:title??path.split('/').at(-1)??path,content:'',draft:'',revision:commit,size:0,dirty:false,loaded:true,binary:false,tooLarge:false,diffSourcePath:path,imageUrl:image?url:undefined,documentPreview,documentUrl:documentPreview===undefined?undefined:url}])
+    setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title:title??path.split('/').at(-1)??path,content:'',draft:'',revision:commit,size:0,dirty:false,loaded:true,binary:false,tooLarge:false,diffSourcePath:sourcePath,imageUrl:image?url:undefined,documentPreview,documentUrl:documentPreview===undefined?undefined:url}])
     leaveDshPanel();setActive(key)
   },[sessionId,leaveDshPanel])
-  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:{commit:string;path:string})=>{const key=`diff:${path}`;const source=diffSourcePath??path
+  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:GitCommitPreview)=>{const key=`diff:${path}`;const source=diffSourcePath??path
     // Previewable documents open like VS Code's PDF/Office editors, including versions from commit history.
-    if(preview!==undefined&&isPreviewDocumentPath(preview.path)){openCommitPreview(preview.commit,preview.path,title);return}
+    if(preview!==undefined&&isPreviewDocumentPath(preview.path)){openCommitPreview(preview,title,source);return}
     if(diff===undefined)return
     if(isPreviewDocumentPath(source)&&!path.startsWith('commit:')){openPath(source);return}const binary=isBinaryDiffPath(source)||diff.original.includes('\0')||diff.modified.includes('\0')||/^Binary files .* differ$/m.test(diff.diff);setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title,content:diff.diff,draft:diff.diff,revision:'',size:diff.diff.length,binary,tooLarge:false,dirty:false,diff:binary?undefined:diff,diffSourcePath:source}]);leaveDshPanel();setActive(key)},[openPath,openCommitPreview,leaveDshPanel])
   useEffect(()=>{
@@ -2571,7 +2882,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const commitModelAvailable=commitModels.status==='ready'&&commitModel!==undefined&&commitModels.models.some(model=>model.provider===commitModel.provider&&model.model===commitModel.model)
   const commitModelHint=commitModels.status==='loading'||commitModels.status==='idle'?'正在读取 DSH 聊天中的模型':commitModels.status==='error'||commitModels.unavailable.length>0?'聊天模型当前不可用，请在设置中刷新或重新选择':'没有可用的聊天模型，请在设置中选择'
   const [gitStatusSlot,setGitStatusSlot] = useState<HTMLDivElement|null>(null)
-  const settingsPage=<WorkbenchSettings gitDiffStyle={gitDiffStyle} setGitDiffStyle={setGitDiffStyle} gitLineBlame={gitLineBlame} setGitLineBlame={setGitLineBlame} reviewMode={reviewMode} setReviewMode={setReviewMode} reviewFollow={reviewFollow} setReviewFollow={setReviewFollow} theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} minimap={minimap} setMinimap={setMinimap} primarySideVisible={primarySideVisible} setPrimarySideVisible={setPrimarySideVisible} chatVisible={sidebarConversationShown||chatVisible} setChatVisible={value=>{setChatVisible(value);if(useConversationSidebar&&sessionId!==undefined){if(value){removeConversationTab();requestConversationSidebar()}else{setConversationRequest(undefined);nativeConversation?.close(sessionId)}}}} conversationNavigation={conversationNavigation} setConversationNavigation={setConversationNavigation} statusVisible={statusVisible} setStatusVisible={setStatusVisible} markdownView={markdownView} setMarkdownView={setMarkdownView} defaultBrowser={defaultBrowser} setDefaultBrowser={setDefaultBrowser} openMode={openMode} setOpenMode={setOpenMode} resetFloatWindow={resetFloatGeometry} commitDetail={commitDetail} setCommitDetail={setCommitDetail} commitLanguage={commitLanguage} setCommitLanguage={setCommitLanguage} commitModel={commitModel} commitModelConfigured={commitModelConfigured} setCommitModel={selectCommitModel} commitModels={commitModels.models} commitModelStatus={commitModels.status} commitModelUnavailable={commitModels.unavailable} commitModelError={commitModels.error??''} refreshCommitModels={()=>void refreshCommitModels()} chatModel={commitModels.defaultModel} inlineCompletionMode={inlineCompletionMode} setInlineCompletionMode={setInlineCompletionMode} inlineCompletionModel={inlineCompletionModel} setInlineCompletionModel={setInlineCompletionModel} tsIntellisense={tsIntellisense} setTsIntellisense={setTsIntellisense} tsIndex={tsIndex} lspServers={lspServers} lspBusy={lspBusy} lspError={lspError} lspRuntime={lspRuntime} restartLsp={restartLspAction} pythonPath={pythonPath} setPythonPath={changePythonPath} changeLsp={changeLspAction} refreshLsp={refreshLspAction}/>
+  const settingsPage=<WorkbenchSettings gitChangesView={gitChangesView} setGitChangesView={setGitChangesView} gitDiffStyle={gitDiffStyle} setGitDiffStyle={setGitDiffStyle} gitLineBlame={gitLineBlame} setGitLineBlame={setGitLineBlame} reviewMode={reviewMode} setReviewMode={setReviewMode} reviewFollow={reviewFollow} setReviewFollow={setReviewFollow} theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} minimap={minimap} setMinimap={setMinimap} primarySideVisible={primarySideVisible} setPrimarySideVisible={setPrimarySideVisible} chatVisible={sidebarConversationShown||chatVisible} setChatVisible={value=>{setChatVisible(value);if(useConversationSidebar&&sessionId!==undefined){if(value){removeConversationTab();requestConversationSidebar()}else setConversationRequest(undefined)}}} conversationNavigation={conversationNavigation} setConversationNavigation={setConversationNavigation} statusVisible={statusVisible} setStatusVisible={setStatusVisible} markdownView={markdownView} setMarkdownView={setMarkdownView} defaultBrowser={defaultBrowser} setDefaultBrowser={setDefaultBrowser} openMode={openMode} setOpenMode={setOpenMode} resetFloatWindow={resetFloatGeometry} commitDetail={commitDetail} setCommitDetail={setCommitDetail} commitLanguage={commitLanguage} setCommitLanguage={setCommitLanguage} commitModel={commitModel} commitModelConfigured={commitModelConfigured} setCommitModel={selectCommitModel} commitModels={commitModels.models} commitModelStatus={commitModels.status} commitModelUnavailable={commitModels.unavailable} commitModelError={commitModels.error??''} refreshCommitModels={()=>void refreshCommitModels()} chatModel={commitModels.defaultModel} inlineCompletionMode={inlineCompletionMode} setInlineCompletionMode={setInlineCompletionMode} inlineCompletionModel={inlineCompletionModel} setInlineCompletionModel={setInlineCompletionModel} tsIntellisense={tsIntellisense} setTsIntellisense={setTsIntellisense} tsIndex={tsIndex} lspServers={lspServers} lspBusy={lspBusy} lspError={lspError} lspRuntime={lspRuntime} restartLsp={restartLspAction} pythonPath={pythonPath} setPythonPath={changePythonPath} changeLsp={changeLspAction} refreshLsp={refreshLspAction}/>
   if(!snapshot.visible)return settingsNode===undefined?null:createPortal(settingsPage,settingsNode)
   const floatTop=dshTitlebarHeight()
   const floatRectNow=floatMax
@@ -2584,7 +2895,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const showingDshPanel=dshTabId!==undefined&&dshTabActive
   const closeDshPanel=()=>{setDshTabActive(false);setDshTabId(undefined);onCloseDshPanel?.()}
   const openFromView=openPath
-  const chatShown=!sidebarConversationShown&&chatVisible&&!showingDshPanel&&!chatSuppressedBySidebar&&dockedConversation===undefined
+  const chatShown=chatVisible&&!showingDshPanel&&!chatSuppressedBySidebar&&dockedConversation===undefined
   const conversationEditorShown=dockedConversation?.active===true&&(!showingDshPanel||dockedConversation.group!==focusedId)
   const residentConversationShown=chatShown||conversationEditorShown
   const conversationShown=residentConversationShown||sidebarConversationShown
@@ -2603,7 +2914,6 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       }else{
         conversationFocus.current=undefined
         setConversationRequest(undefined)
-        nativeConversation?.close(sessionId)
       }
     }else if(showSidebar&&chatSuppressedBySidebar)dismissNativeSidebar()
   }
@@ -2648,6 +2958,10 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     if(detail.action==='open-editor')dockConversation(focusedRef.current)
     else if(detail.action==='return-sidebar')returnConversation()
     else if(detail.action==='close')closeConversationBar()
+    else if(detail.action==='close-sidebar'){
+      setConversationRequest(undefined)
+      nativeConversation?.close(sessionId)
+    }
     else if(detail.action==='open-sidebar'){
       openNativeSidebarOnly(nativeSidebarRef.current)
     }
@@ -2917,7 +3231,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     {dshTabId!==undefined&&<DshPanelPage panelId={dshTabId} active={showingDshPanel&&!floatSurfacePaused} floating={floating}/>}
     <DshConversationPanel editor={conversationEditorShown} visible={residentConversationShown&&!floatSurfacePaused} width={nativeLayout.chatWidth} statusHeight={statusVisible?30:6} floating={floating} onRootChange={setConversationRoot}/>
     <DshConversationTheme visible={residentConversationShown} colorScheme={colorScheme} followDsh={false}/>
-    {sessionId !== undefined && <SshChatTarget key={sessionId} conversationRoot={activeConversationRoot} sessionId={sessionId} visible={conversationShown && !floatSurfacePaused} status={sshChatStatus} localName={workspace?.name}
+    {sessionId !== undefined && <SshChatTarget key={sessionId} conversationRoot={activeConversationRoot??null} sessionId={sessionId} visible={conversationShown && !floatSurfacePaused} status={sshChatStatus} localName={workspace?.name}
       onSelect={selectSshChat} onOpenSsh={() => { setPrimarySideVisible(true); service.show('ssh') }}/>}
     <DshReviewActions conversationRoot={activeConversationRoot} visible={conversationShown&&reviewEnabled} files={reviewFiles} count={reviewSnapshot.changes.length} disabled={reviewSnapshot.busy||reviewSnapshot.working} onOpen={path=>void openPath(path)} onAcceptAll={keepAllReview} onRejectAll={()=>void rejectAllReview()}/>
     {chatShown&&<aside className="dvw-chat"><PanelResizer className="dvw-chat-resizer" label="拖动调整 DSH 对话栏宽度" size={nativeLayout.chatWidth} min={Math.min(DSH_CHAT_MIN_WIDTH,chatWidthLimit)} max={chatWidthLimit} defaultSize={DSH_CHAT_DEFAULT_WIDTH} direction={-1} hideBelow={200} onHide={()=>setChatVisible(false)} onResize={resizeChat}/>{!floating&&<header className="dvw-chat-head"><span><DshMark/> DSH</span><button className="dvw-icon" title="关闭 DSH 对话栏" onClick={()=>setChatVisible(false)}><Icon name="close"/></button></header>}<div className="dvw-chat-body"/></aside>}
@@ -2944,7 +3258,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         ]}
         order={activityOrder} hidden={activityHidden}
         onOrderChange={setActivityOrder} onHiddenChange={setActivityHidden}/>
-    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntryToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
+    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntriesToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
       <button className="dvw-outline-head" type="button" aria-expanded={codeOutlineOpen} onClick={()=>setCodeOutlineOpen(value=>!value)}>
         <Icon name={codeOutlineOpen?'chevron-down':'chevron-right'}/> 大纲
       </button>
@@ -2954,7 +3268,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       </div>}
     </section>}</>} {workspace && <SearchView key={JSON.stringify([sessionId, workspace.cwd])} sessionId={sessionId} cwd={workspace.cwd} visible={snapshot.view==='search' && primarySideVisible} focus={searchFocus} isDirty={hasUnsavedSearchFile} onChanged={refreshChangedTabs} onOpen={openFromView}/>} {sessionId!==undefined&&<SSHView key={`ssh:${sessionId}`} sessionId={sessionId} chatConnectionId={sshChatStatus?.target?.id} visible={snapshot.view==='ssh'&&primarySideVisible} isDirty={hasUnsavedSearchFile} onOpen={openFromView} onOpenSource={openSourceFromView}
       onAddToDsh={(connection, entry) => addReferenceToDsh(remoteFileUri(connection.id, entry.path), { directory: entry.kind === 'directory' })}
-      onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} preferences={commitPreferences} model={commitModel} key={`git:${sessionId}`} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
+      onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} cwd={workspace?.cwd ?? cwd} preferences={commitPreferences} changesView={gitChangesView} setChangesView={setGitChangesView} model={commitModel} key={JSON.stringify(['git', sessionId, workspace?.cwd ?? cwd])} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
     {nativeLayout.sideWidth>0&&<PanelResizer className="dvw-side-resizer" label="拖动调整侧边栏宽度" size={nativeLayout.sideWidth} min={Math.min(PRIMARY_SIDE_MIN_WIDTH,sideWidthLimit)} max={sideWidthLimit} defaultSize={Math.min(210,sideWidthLimit)} direction={1} hideBelow={Math.min(105,Math.floor(nativeLayout.sideWidth))} onHide={()=>setPrimarySideVisible(false)} onResize={resizeSide}/>}
     <main className="dvw-main" onDragOverCapture={paneDragOver} onDragLeaveCapture={paneDragLeave} onDropCapture={paneDropHandler}><div className="dvw-panes">{renderNode(displayedLayout)}</div>{snapshot.bottomPanel===undefined&&<div className="dvw-bottom-reveal" title="向上拖动打开终端" onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();service.toggleBottomPanel('terminal');const statusHeight=statusVisible?24:0;const heightAt=(clientY:number)=>Math.max(120,Math.min(window.innerHeight-160,window.innerHeight-clientY-statusHeight));const move=(e:PointerEvent)=>setPanelHeight(heightAt(e.clientY));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up)};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up)}}/>}</main>
     {tabMenu&&menuTab&&<div className="dvw-context-menu dvw-tab-menu" role="menu" style={{left:Math.min(tabMenu.x,window.innerWidth-240),top:Math.min(tabMenu.y,window.innerHeight-180)}} onPointerDown={event=>event.stopPropagation()}>
@@ -2978,12 +3292,12 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         onClick={()=>service.toggleBottomPanel(snapshot.bottomPanel!)}><Icon name="close"/></button>
     </div><div className="dvw-bottom-body">
       {Terminal&&workspace&&(terminalSelected||retainedTerminalSession===sessionId)&&<div hidden={!terminalSelected} style={{height:'100%'}}>
-        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme}/>
+        <Terminal sessionId={sessionId} cwd={workspace.cwd} visible={terminalSelected} colorScheme={colorScheme} onOpenFile={openPath} onAskDsh={askAboutTerminalSelection}/>
       </div>}
       {SSHRemoteTerminal&&workspace&&retainedSshTerminalSession===sessionId&&<div hidden={!sshTerminalSelected} style={{height:'100%'}}>
         <SSHRemoteTerminal sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>
       </div>}
-      {snapshot.bottomPanel==='problems'?<ProblemsPanel problems={problems} onOpen={openPath}/>:!terminalSelected&&!sshTerminalSelected&&Panel&&workspace&&<Panel sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>}
+      {snapshot.bottomPanel==='problems'?<ProblemsPanel problems={problems} onOpen={openPath} onAskDsh={askAboutProblem}/>:!terminalSelected&&!sshTerminalSelected&&Panel&&workspace&&<Panel sessionId={sessionId} cwd={workspace.cwd} visible colorScheme={colorScheme}/>}
     </div></section>}
     {renamePreview!==undefined&&<div className="dvw-confirm-backdrop" onMouseDown={()=>renameDecision.current?.(false)}>
       <section className="dvw-confirm dvw-rename-preview" role="dialog" aria-modal="true" aria-labelledby="dvw-rename-preview-title"

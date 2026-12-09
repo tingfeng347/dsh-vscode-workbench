@@ -3,8 +3,8 @@ import type { GitCommit, GitCommitSummary } from '../../shared/types.ts'
 import { api } from '../transport/api.ts'
 import { Icon } from '../ui/Icon.tsx'
 
-export function CommitHover({ commit, anchor, sessionId, onEnter, onLeave, onClose, onCopy }: {
-  commit: GitCommit; anchor: HTMLElement; sessionId?: string
+export function CommitHover({ commit, anchor, sessionId, repository, onEnter, onLeave, onClose, onCopy }: {
+  commit: GitCommit; anchor: HTMLElement; sessionId?: string; repository?: string
   onEnter(): void; onLeave(): void; onClose(): void; onCopy(): void
 }) {
   const card = useRef<HTMLDivElement>(null)
@@ -12,10 +12,10 @@ export function CommitHover({ commit, anchor, sessionId, onEnter, onLeave, onClo
   useEffect(() => {
     if (!sessionId) return
     const controller = new AbortController()
-    void api<GitCommitSummary>('git.action', { sessionId, action: 'commit.summary', value: commit.hash }, controller.signal)
+    void api<GitCommitSummary>('git.action', { sessionId, repository, action: 'commit.summary', value: commit.hash }, controller.signal)
       .then(result => { if (!controller.signal.aborted) setStats(result) }).catch(() => {})
     return () => controller.abort()
-  }, [commit.hash, sessionId])
+  }, [commit.hash, sessionId, repository])
   useLayoutEffect(() => {
     const node = card.current!
     node.setAttribute('popover','manual')

@@ -3,8 +3,9 @@ import { Icon } from '../ui/Icon.tsx'
 
 export interface Problem { path: string; marker: editor.IMarkerData }
 
-export function ProblemsPanel({ problems, onOpen }: {
+export function ProblemsPanel({ problems, onOpen, onAskDsh }: {
   problems: Problem[]
+  onAskDsh(problem: Problem): void
   onOpen(path: string, line: number, column: number): void
 }) {
   const byFile = new Map<string, editor.IMarkerData[]>()
@@ -17,13 +18,15 @@ export function ProblemsPanel({ problems, onOpen }: {
     {[...byFile].sort(([a], [b]) => a.localeCompare(b)).map(([path, markers]) =>
       <details key={path} open>
         <summary>{path} <span>{markers.length}</span></summary>
-        {markers.map((marker, index) => <button key={index} type="button"
-          onClick={() => onOpen(path, marker.startLineNumber, marker.startColumn)}>
-          <Icon name={marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info'} />
-          <span>{marker.message}</span>
-          {marker.source && <span>{marker.source}</span>}
-          <span>({marker.startLineNumber}, {marker.startColumn})</span>
-        </button>)}
+        {markers.map((marker, index) => <div className="dvw-problem-row" key={index}>
+          <button type="button" onClick={() => onOpen(path, marker.startLineNumber, marker.startColumn)}>
+            <Icon name={marker.severity === 8 ? 'error' : marker.severity === 4 ? 'warning' : 'info'} />
+            <span>{marker.message}</span>
+            {marker.source && <span>{marker.source}</span>}
+            <span>({marker.startLineNumber}, {marker.startColumn})</span>
+          </button>
+          <button type="button" onClick={() => onAskDsh({ path, marker })}>问 DSH</button>
+        </div>)}
       </details>)}
   </div>
 }

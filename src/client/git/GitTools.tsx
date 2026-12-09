@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { GitBranch, GitCommit, GitCommitFile, GitConflictVersions, GitDiff, GitStash, GitStatus } from '../../shared/types.ts'
+import type { GitBranch, GitCommit, GitCommitFile, GitCommitPreview, GitConflictVersions, GitDiff, GitStash, GitStatus } from '../../shared/types.ts'
 import { ApiError, api } from '../transport/api.ts'
 import { Icon } from '../ui/Icon.tsx'
 
@@ -8,12 +8,13 @@ export type GitToolsSelection = { path?: string; commit?: string; view?: View }
 interface GitToolsProps {
   open: boolean
   sessionId: string
+  repository?: string
   status: GitStatus
   selection: GitToolsSelection
   onClose(): void
   onRefresh(): Promise<void>
   onOpenFile(path: string): void
-  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: { commit: string; path: string }): void
+  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: GitCommitPreview): void
 }
 
 type View = 'compare' | 'history' | 'stash' | 'conflicts' | 'remote'
@@ -24,7 +25,7 @@ const VIEWS: [View, string][] = [
 ]
 const OPERATION_NAMES = { merge: '合并', rebase: '变基', 'cherry-pick': '拣选', revert: '撤销提交' }
 
-export function GitTools({ open, sessionId, status, selection, onClose, onRefresh, onOpenFile, onDiff }: GitToolsProps) {
+export function GitTools({ open, sessionId, repository, status, selection, onClose, onRefresh, onOpenFile, onDiff }: GitToolsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [view, setView] = useState<View>(selection.view ?? (selection.path || selection.commit ? 'history' : status.operation || status.changes.some(change=>change.conflicted) ? 'conflicts' : 'compare'))
   const running = useRef(false)
@@ -50,7 +51,7 @@ export function GitTools({ open, sessionId, status, selection, onClose, onRefres
   const operation = status.operation
 
   function request<T>(action: string, path?: string, value?: string): Promise<T> {
-    return api<T>('git.action', { sessionId, action, path, value })
+    return api<T>('git.action', { sessionId, repository, action, path, value })
   }
 
   async function loadRefs() {

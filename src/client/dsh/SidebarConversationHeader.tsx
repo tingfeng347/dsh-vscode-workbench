@@ -63,7 +63,7 @@ export function SidebarConversationHeader({ sessionId, title, activeView, useCon
       </div>
       <div className="dvw-sidebar-conversation-actions">
         <button type="button" className="dvw-official-conversation-action" aria-label="在编辑区打开对话" title="在编辑区打开对话" onClick={() => window.dispatchEvent(new CustomEvent('dvw-workbench-conversation-action', { detail: { sessionId, action: 'open-editor' } }))}><DshConversationOpenIcon/></button>
-        <button type="button" className="dvw-official-conversation-action" aria-label="关闭对话栏" title="关闭对话栏" onClick={() => window.dispatchEvent(new CustomEvent('dvw-workbench-conversation-action', { detail: { sessionId, action: 'close' } }))}><DshConversationCloseIcon/></button>
+        <button type="button" className="dvw-official-conversation-action" aria-label="关闭对话栏" title="关闭对话栏" onClick={() => window.dispatchEvent(new CustomEvent('dvw-workbench-conversation-action', { detail: { sessionId, action: 'close-sidebar' } }))}><DshConversationCloseIcon/></button>
       </div>
     </div>
     {views.length > 1 && <div className="dvw-sidebar-conversation-tabs" role="tablist">

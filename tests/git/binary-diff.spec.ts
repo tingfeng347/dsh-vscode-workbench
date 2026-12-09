@@ -26,8 +26,8 @@ describe('Binary diffs', () => {
 
   it('opens previewable files from commit history through the committed blob', () => {
     const workbench = readSource('src/client/workbench/Workbench.tsx')
-    expect(workbench).toContain('openCommitPreview(preview.commit,preview.path,title)')
-    expect(workbench).toContain("&commit=${encodeURIComponent(commit)}")
+    expect(workbench).toContain('openCommitPreview(preview,title,source)')
+    expect(workbench).toContain("params.set('repository',repository)")
     expect(workbench).toContain('<ImagePreview key={activeTab.path} src={activeTab.imageUrl} path={activeTab.diffSourcePath??activeTab.path}')
   })
 })

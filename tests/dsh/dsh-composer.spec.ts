@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { dshReference, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, referenceSeparator } from '../../src/client/dsh/dshComposer.ts'
+import { copyDshComposer, dshReference, dshReferenceInsert, findDshComposer, insertIntoDshComposer, isAddToDshShortcut, referenceSeparator, synchronizeDshComposerSurfaces } from '../../src/client/dsh/dshComposer.ts'
 
 afterEach(() => { document.body.replaceChildren(); vi.unstubAllGlobals() })
 
@@ -68,6 +68,59 @@ describe('DSH composer insertion', () => {
     expect(findDshComposer()?.id).toBe('lexical')
   })
 
+  it('mirrors a shell-owned draft into the other visible composer surface', () => {
+    document.body.innerHTML = `
+      <section data-dvw-conversation-panel>
+        <div data-composer-card><div id="resident" contenteditable="true" data-composer-input></div></div>
+      </section>
+      <section data-dvw-native-conversation="visible">
+        <div data-composer-card><div id="sidebar" contenteditable="true" data-composer-input><span data-composer-chip>README.md</span></div></div>
+      </section>`
+    const resident = document.querySelector<HTMLElement>('[data-dvw-conversation-panel]')!
+    const sidebar = document.querySelector<HTMLElement>('[data-dvw-native-conversation="visible"]')!
+    expect(copyDshComposer(sidebar, resident)).toBe(true)
+    expect(document.querySelector('#resident')?.textContent).toBe('README.md')
+    expect(document.querySelectorAll('#resident [data-composer-chip]')).toHaveLength(1)
+  })
+
+  it('transfers the shared Lexical root to either pane and mirrors subsequent edits', () => {
+    document.body.innerHTML = `
+      <section id="resident-root" data-dvw-conversation-panel>
+        <div data-composer-card><div id="resident" contenteditable="true" data-composer-input><span data-composer-chip>README.md</span><span>before</span></div></div>
+      </section>
+      <section id="sidebar-root" data-dvw-native-conversation="visible">
+        <div data-composer-card><div id="sidebar" contenteditable="true" data-composer-input><span data-composer-chip>README.md</span><span>before</span></div></div>
+      </section>`
+    const residentRoot = document.querySelector<HTMLElement>('#resident-root')!
+    const sidebarRoot = document.querySelector<HTMLElement>('#sidebar-root')!
+    const resident = document.querySelector<HTMLElement>('#resident')!
+    const sidebar = document.querySelector<HTMLElement>('#sidebar')!
+    let root = resident
+    let onUpdate = () => {}
+    const editor = {
+      getRootElement: () => root,
+      registerUpdateListener: (listener: () => void) => { onUpdate = listener; return () => { onUpdate = () => {} } },
+      setRootElement: (next: HTMLElement | null) => {
+        root = next ?? document.createElement('div')
+      },
+    }
+    Object.assign(resident, { __lexicalEditor: editor })
+    Object.assign(sidebar, { __lexicalEditor: null })
+
+    const dispose = synchronizeDshComposerSurfaces([residentRoot, sidebarRoot])
+    sidebar.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    expect(root).toBe(sidebar)
+    expect(sidebar.querySelectorAll('[data-composer-chip]')).toHaveLength(1)
+    sidebar.innerHTML = '<span data-composer-chip>README.md</span><span>edited in the toolbar conversation</span>'
+    onUpdate()
+    expect(resident.textContent).toBe('README.mdedited in the toolbar conversation')
+    expect(resident.querySelectorAll('[data-composer-chip]')).toHaveLength(1)
+    expect(sidebar.querySelectorAll('[data-composer-chip]')).toHaveLength(1)
+    resident.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(root).toBe(resident)
+    dispose()
+  })
+
   it('pastes into the Lexical composer at the end of the draft', async () => {
     class FakeTransfer { private value = ''; setData(_type: string, value: string) { this.value = value } getData() { return this.value } }
     class FakeClipboardEvent extends Event { clipboardData: FakeTransfer; constructor(type: string, init: { clipboardData: FakeTransfer; bubbles: boolean; cancelable: boolean }) { super(type, init); this.clipboardData = init.clipboardData } }
@@ -82,7 +135,7 @@ describe('DSH composer insertion', () => {
     expect(await insertIntoDshComposer('`b`')).toBe(false)
   })
 
-  it('inserts a native Lexical reference chip while preserving the draft', async () => {
+  it('inserts multiple native Lexical reference chips in one update while preserving the draft', async () => {
     document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
     const input = document.querySelector<HTMLElement>('[data-composer-input]')!
     const state = {
@@ -119,7 +172,7 @@ describe('DSH composer insertion', () => {
       setEditorState,
     }
 
-    expect(await insertIntoDshComposer(dshReferenceInsert('src/a.ts'))).toBe(true)
+    expect(await insertIntoDshComposer([dshReferenceInsert('src/a.ts'), dshReferenceInsert('docs with spaces', { directory: true })])).toBe(true)
     expect(setEditorState).toHaveBeenCalledOnce()
     const parsed = setEditorState.mock.calls[0]?.[0] as typeof state
     const children = parsed.root.children[0]!.children
@@ -133,10 +186,90 @@ describe('DSH composer insertion', () => {
       type: 'reference-chip',
       version: 1,
     })
+    expect(children.filter(node => node.type === 'reference-chip')).toMatchObject([
+      { ref: '@src/a.ts', appearance: 'file' },
+      { ref: '@"docs with spaces/"', appearance: 'folder' },
+    ])
     expect(children.slice(0, 2)).toEqual([
       { detail: 0, format: 0, mode: 'normal', style: '', text: 'explain', type: 'text', version: 1 },
       { detail: 0, format: 0, mode: 'normal', style: '', text: ' ', type: 'text', version: 1 },
     ])
+  })
+
+  it('does not append a Lexical reference that is already in the draft', async () => {
+    document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
+    const input = document.querySelector<HTMLElement>('[data-composer-input]')!
+    const state = {
+      root: {
+        children: [{
+          children: [
+            { type: 'reference-chip', ref: '@src/a.ts:2', label: 'a.ts:2' },
+            { detail: 0, format: 0, mode: 'normal', style: '', text: ' ', type: 'text', version: 1 },
+          ],
+          direction: null, format: '', indent: 0, type: 'paragraph', version: 1,
+        }],
+        direction: null, format: '', indent: 0, type: 'root', version: 1,
+      },
+    }
+    const setEditorState = vi.fn()
+    Object.assign(input, { __lexicalEditor: {
+      getEditorState: () => ({ toJSON: () => structuredClone(state) }),
+      getRootElement: () => input,
+      parseEditorState: JSON.parse,
+      setEditorState,
+      focus: vi.fn(),
+    } })
+
+    expect(await insertIntoDshComposer(dshReferenceInsert('src/a.ts', { lines: { startLine: 2, endLine: 2 } }))).toBe(true)
+    expect(setEditorState).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates rapid Lexical writes even when the second write sees stale editor state', async () => {
+    document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
+    const input = document.querySelector<HTMLElement>('[data-composer-input]')!
+    const empty = {
+      root: {
+        children: [{
+          children: [],
+          direction: null, format: '', indent: 0, type: 'paragraph', version: 1,
+        }],
+        direction: null, format: '', indent: 0, type: 'root', version: 1,
+      },
+    }
+    const setEditorState = vi.fn()
+    Object.assign(input, { __lexicalEditor: {
+      getEditorState: () => ({ toJSON: () => structuredClone(empty) }),
+      getRootElement: () => input,
+      parseEditorState: JSON.parse,
+      setEditorState,
+      focus: vi.fn(),
+    } })
+    const reference = dshReferenceInsert('src/race.ts', { lines: { startLine: 4, endLine: 4 } })
+
+    expect(await Promise.all([insertIntoDshComposer(reference), insertIntoDshComposer(reference)])).toEqual([true, true])
+    expect(setEditorState).toHaveBeenCalledOnce()
+  })
+
+  it('appends a multiline excerpt and its chip to Lexical in one edit', async () => {
+    document.body.innerHTML = '<div data-composer-card><div contenteditable="true" data-composer-input></div></div>'
+    const input = document.querySelector<HTMLElement>('[data-composer-input]')!
+    const setEditorState = vi.fn()
+    Object.assign(input, { __lexicalEditor: {
+      getEditorState: () => ({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: '先看这里' }] }] } }) }),
+      parseEditorState: JSON.parse, setEditorState, focus: vi.fn(),
+    } })
+    expect(await insertIntoDshComposer({ text: 'Error!\r\n  at a.ts:3:4', references: [dshReferenceInsert('a.ts', { lines: { startLine: 3, endLine: 3 } })] })).toBe(true)
+    expect(setEditorState).toHaveBeenCalledTimes(1)
+    expect(setEditorState.mock.calls[0]![0].root.children[0].children).toMatchObject([
+      { text: '先看这里' }, { type: 'linebreak' }, { text: 'Error!' }, { type: 'linebreak' },
+      { text: '  at a.ts:3:4' }, { type: 'linebreak' }, { type: 'reference-chip', ref: '@a.ts:3' }, { text: ' ' },
+    ])
+  })
+
+  it('keeps the exact selected output when it contains no file references', async () => {
+    document.body.innerHTML = '<div data-composer-card><textarea>已有草稿</textarea></div>'
+    expect(await insertIntoDshComposer({ text: 'AssertionError\n  expected 1, got 0', references: [] })).toBe(true)
+    expect(document.querySelector('textarea')!.value).toBe('已有草稿\nAssertionError\n  expected 1, got 0')
   })
 
   it('drops hidden whitespace before the first reference chip', async () => {
@@ -208,4 +341,5 @@ describe('DSH composer insertion', () => {
     document.body.replaceChildren()
     expect(await insertIntoDshComposer('`b`')).toBe(false)
   })
+
 })

@@ -7,8 +7,9 @@ import { access, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, st
 import { constants } from 'node:fs'
 import type { HostContext } from './context.ts'
 import { prioritizeCommitPatch, type CommitContext } from '../shared/commit-message.ts'
-import type { FileDocument, FileEntry, GitBlameRange, GitBlameSource, GitBranch, GitChange, GitCommit, GitCommitFile, GitCommitSummary, GitConflictVersions, GitDiff, GitLineBlame, GitStatus, SearchEdit, SearchFileEdits, SearchReplaceResult, SearchMatch, SearchRequest } from '../shared/types.ts'
+import type { FileDocument, FileEntry, GitBlameRange, GitBlameSource, GitBranch, GitChange, GitCommit, GitCommitFile, GitCommitSummary, GitConflictVersions, GitDiff, GitLineBlame, GitRepository, GitStatus, SearchEdit, SearchFileEdits, SearchReplaceResult, SearchMatch, SearchRequest } from '../shared/types.ts'
 import { WorkbenchError } from './wire.ts'
+import { GIT_LOG_PAGE_SIZE } from '../shared/git.ts'
 
 const require = createRequire(import.meta.url)
 const TEXT_LIMIT = 5 * 1024 * 1024
@@ -103,6 +104,23 @@ export async function projectSources(cwd: string, limits: { files?: number; byte
     }
   }
   return { files, truncated }
+}
+
+/** Resolve path candidates from terminal output without reading file contents. */
+export async function existingWorkspaceFiles(cwd: string, paths: string[], signal?: AbortSignal): Promise<string[]> {
+  const files: string[] = []
+  const candidates = [...new Set(paths)]
+  for (let start = 0; start < candidates.length; start += 16) {
+    signal?.throwIfAborted()
+    const batch = await Promise.all(candidates.slice(start, start + 16).map(async path => {
+      try {
+        const { absolute } = await workspacePath(cwd, path)
+        if ((await stat(absolute)).isFile()) return path
+      } catch { /* Output may refer to deleted files or paths outside the workspace. */ }
+    }))
+    for (const path of batch) if (path !== undefined) files.push(path)
+  }
+  return files
 }
 
 export async function listFiles(cwd: string, path: string): Promise<FileEntry[]> {
@@ -472,7 +490,74 @@ export async function replaceSearchResults(cwd: string, files: SearchFileEdits[]
 async function gitRoot(cwd: string): Promise<string> {
   const result = await run('git', ['rev-parse', '--show-toplevel'], cwd)
   if (result.code !== 0) throw new WorkbenchError('not-repository', 'current workspace is not inside a Git repository', 404)
-  return result.stdout.trim()
+  return realpath(result.stdout.replace(/\r?\n$/, ''))
+}
+
+async function optionalGitRoot(cwd: string): Promise<string | undefined> {
+  return gitRoot(cwd).catch(error => {
+    if (error instanceof WorkbenchError && error.code === 'not-repository') return undefined
+    throw error
+  })
+}
+
+const gitDiscoveryExcludes = new Set(['.git', '.hg', '.svn', 'node_modules', '.pnpm-store', '.yarn', '.venv', '__pycache__'])
+
+export async function gitRepositories(cwd: string, signal?: AbortSignal): Promise<GitRepository[]> {
+  const workspace = await canonicalRoot(cwd)
+  const primary = await optionalGitRoot(workspace)
+  const nested: GitRepository[] = []
+  let directories = [workspace]
+  while (directories.length > 0) {
+    const next: string[] = []
+    for (let offset = 0; offset < directories.length; offset += 32) {
+      signal?.throwIfAborted()
+      await Promise.all(directories.slice(offset, offset + 32).map(async directory => {
+        const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+        if (directory !== primary && entries.some(entry => entry.name === '.git' && (entry.isDirectory() || entry.isFile()))) {
+          const root = await optionalGitRoot(directory)
+          if (root !== undefined && relative(directory, root) === '') {
+            nested.push({ path: relativePath(workspace, root) || '.', name: basename(root) })
+          }
+        }
+        for (const entry of entries) {
+          if (entry.isDirectory() && !gitDiscoveryExcludes.has(entry.name.toLowerCase())) next.push(join(directory, entry.name))
+        }
+      }))
+    }
+    directories = next
+  }
+  nested.sort((a, b) => a.path.localeCompare(b.path))
+  if (primary !== undefined) nested.unshift({ path: relativePath(workspace, primary) || '.', name: basename(primary) })
+  const seen = new Set<string>()
+  return nested.filter(repository => {
+    const key = process.platform === 'win32' ? repository.path.toLowerCase() : repository.path
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** Pin actions to the selected worktree, including when its .git marker has been removed. */
+async function selectedGitRoot(cwd: string, selection: unknown): Promise<string> {
+  if (selection === undefined) return gitRoot(cwd)
+  if (typeof selection !== 'string' || !selection || isAbsolute(selection) || selection.includes('\0')) {
+    throw new WorkbenchError('bad-request', 'invalid Git repository path')
+  }
+  const workspace = await canonicalRoot(cwd)
+  const target = resolve(workspace, selection)
+  if (selection !== (relativePath(workspace, target) || '.')) throw new WorkbenchError('bad-request', 'invalid Git repository path')
+  if (!inside(workspace, target)) {
+    const primary = await gitRoot(workspace)
+    if (relative(primary, target) === '') return primary
+    throw new WorkbenchError('path-outside', 'Git repository is outside the workspace', 403)
+  }
+  const actual = await realpath(target).catch(error => { if (!isMissingPath(error)) throw error })
+  if (actual !== undefined && relative(target, actual) !== '') {
+    throw new WorkbenchError('path-outside', 'Git repository path follows a symlink', 403)
+  }
+  const root = actual === undefined ? undefined : await optionalGitRoot(actual)
+  if (root !== undefined && relative(target, root) === '') return root
+  throw new WorkbenchError('not-repository', '所选 Git 仓库已不存在，请刷新仓库列表。', 404)
 }
 
 function validateCommitHash(value?: string): string {
@@ -496,8 +581,8 @@ async function gitBlob(repository: string, spec: string): Promise<Buffer | undef
 }
 
 /** Read a previewable file version from a commit without passing it through the text decoder. */
-export async function gitPreviewFile(cwd: string, hash: string, path: string): Promise<{ data: Buffer; type: string; name: string }> {
-  const repository = await gitRoot(cwd)
+export async function gitPreviewFile(cwd: string, hash: string, path: string, selection?: string): Promise<{ data: Buffer; type: string; name: string }> {
+  const repository = await selectedGitRoot(cwd, selection)
   const commit = await resolveCommit(repository, validateCommitHash(hash))
   const target = validateGitPath(repository, path)
   const type = PREVIEW_TYPES[extname(target).toLowerCase()]
@@ -609,13 +694,12 @@ export async function gitBlameRange(cwd: string, value: unknown, startLine: unkn
   if (source.kind !== 'commit' && source.kind !== 'index' && source.kind !== 'worktree' && source.kind !== 'document') {
     throw new WorkbenchError('bad-request', 'invalid Git blame source')
   }
-  const repository = await gitRoot(cwd).catch(error=>{
-    if (source.kind === 'document' && error instanceof WorkbenchError && error.code === 'not-repository') return undefined
-    throw error
-  })
+  const workspaceFile = source.kind === 'document' ? await workspacePath(cwd, typeof source.path === 'string' ? source.path : '') : undefined
+  const repository = workspaceFile === undefined
+    ? await selectedGitRoot(cwd, source.repository)
+    : await optionalGitRoot(dirname(workspaceFile.absolute))
   if (!repository) return uniform('unavailable')
   const pathField = (item: unknown) => validateGitPath(repository, typeof item === 'string' && !item.includes('\0') ? item : undefined)
-  const workspaceFile = source.kind === 'document' ? await workspacePath(cwd, typeof source.path === 'string' ? source.path : '') : undefined
   const path = pathField(workspaceFile ? relativePath(repository,workspaceFile.absolute) : source.path)
   const previousPath = (source.kind === 'index' || source.kind === 'worktree') && source.historyPath !== undefined
     ? pathField(source.historyPath) : undefined
@@ -733,10 +817,16 @@ function parseGitLog(output: string): GitCommit[] {
 
 const GIT_LOG_FORMAT = '%H%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D%x00'
 
-export async function gitStatus(cwd: string): Promise<GitStatus> {
-  const repository = await gitRoot(cwd)
+export async function gitStatus(cwd: string, selection?: unknown): Promise<GitStatus> {
+  const repository = await selectedGitRoot(cwd, selection)
+  return readGitWorktree(repository)
+}
+
+const gitStatusArgs = ['--no-optional-locks', 'status', '--porcelain=v2', '-z', '--untracked-files=all']
+
+async function readGitWorktree(repository: string): Promise<GitStatus> {
   const [result, operation] = await Promise.all([
-    run('git', ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all'], repository),
+    run('git', [...gitStatusArgs, '--branch'], repository),
     gitOperation(repository),
   ])
   if (result.code !== 0) throw new WorkbenchError('git-failed', result.stderr, 500)
@@ -748,8 +838,10 @@ export async function gitStatus(cwd: string): Promise<GitStatus> {
     if (record.startsWith('# branch.head ')) branch = record.slice(14)
     else if (record.startsWith('# branch.ab ')) {
       const match = /\+(\d+) -(\d+)/.exec(record); ahead = Number(match?.[1] ?? 0); behind = Number(match?.[2] ?? 0)
-    } else if (record.startsWith('? ')) changes.push({ path: record.slice(2), index: '?', worktree: '?', staged: false, untracked: true })
-    else if (record.startsWith('1 ') || record.startsWith('2 ') || record.startsWith('u ')) {
+    } else if (record.startsWith('? ')) {
+      // With --untracked-files=all, Git still reports embedded repositories as directories.
+      if (!record.endsWith('/')) changes.push({ path: record.slice(2), index: '?', worktree: '?', staged: false, untracked: true })
+    } else if (record.startsWith('1 ') || record.startsWith('2 ') || record.startsWith('u ')) {
       const renamed = record.startsWith('2 ')
       const parts = record.split(' '); const xy = parts[1] ?? '..'
       const path = parts.slice(renamed ? 9 : record.startsWith('u ') ? 10 : 8).join(' ')
@@ -761,8 +853,8 @@ export async function gitStatus(cwd: string): Promise<GitStatus> {
 }
 
 /** Collect the staged (or working-tree) changes and recent subjects used to draft a commit message. */
-export async function gitCommitContext(cwd: string, limit = 64_000): Promise<CommitContext> {
-  const status = await gitStatus(cwd)
+export async function gitCommitContext(cwd: string, limit = 64_000, selection?: unknown): Promise<CommitContext> {
+  const status = await gitStatus(cwd, selection)
   if (status.changes.length === 0) throw new WorkbenchError('no-changes', '没有可提交的更改。', 409)
   const files = status.changes.map(change => change.untracked ? `${change.path} (新增)` : change.path)
   const recentResult = await run('git', ['log', '-n', '5', '--pretty=format:%s'], status.repository)
@@ -785,8 +877,8 @@ export async function gitCommitContext(cwd: string, limit = 64_000): Promise<Com
   return { repository: status.repository, branch: status.branch, files, recent, patch: bounded.patch, truncated: bounded.truncated }
 }
 
-export async function gitAction(cwd: string, action: string, path?: string, value?: string): Promise<unknown> {
-  const repository = await gitRoot(cwd)
+export async function gitAction(cwd: string, action: string, path?: string, value?: string, selection?: unknown, skip: unknown = 0): Promise<unknown> {
+  const repository = await selectedGitRoot(cwd, selection)
   let args: string[]
   switch (action) {
     case 'hunk.stage':
@@ -802,14 +894,21 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
       }
       const result = await run('git', ['apply', '--cached', ...(reverse ? ['--reverse'] : []), '--'], repository, PROCESS_TIMEOUT, undefined, patch.header + hunk)
       if (result.code !== 0) throw new WorkbenchError('git-failed', result.stderr || result.stdout, 409)
-      return gitAction(cwd, 'diff', target, reverse ? 'staged' : 'worktree')
+      return gitAction(cwd, 'diff', target, reverse ? 'staged' : 'worktree', selection)
     }
-    case 'stage': args = ['add', '--', path ?? '']; break
-    case 'stage.all': args = ['add', '-A']; break
-    case 'unstage': args = ['restore', '--staged', '--', path ?? '']; break
+    case 'stage': args = ['--literal-pathspecs', 'add', '--', validateGitPath(repository, path)]; break
+    case 'stage.all': {
+      const records = (await checkedGit(repository, [...gitStatusArgs, '--no-renames'])).split('\0')
+      const embedded = records.filter(record => record.startsWith('? ') && record.endsWith('/'))
+        .map(record => `:(exclude,literal)${record.slice(2, -1)}`)
+      args = ['add', '-A', '--', ...embedded]
+      break
+    }
+    case 'unstage': args = ['--literal-pathspecs', 'restore', '--staged', '--', validateGitPath(repository, path)]; break
     case 'unstage.all': args = ['restore', '--staged', '--', '.']; break
     case 'discard': {
-      args = value === 'untracked' ? ['clean', '-f', '--', path ?? ''] : ['restore', '--worktree', '--', path ?? '']
+      const target = validateGitPath(repository, path)
+      args = value === 'untracked' ? ['--literal-pathspecs', 'clean', '-f', '--', target] : ['--literal-pathspecs', 'restore', '--worktree', '--', target]
       break
     }
     case 'discard.all': {
@@ -820,10 +919,10 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
       }
       const clean = await run('git', ['clean', '-fd'], repository)
       if (clean.code !== 0) throw new WorkbenchError('git-failed', clean.stderr || clean.stdout, 409)
-      return gitStatus(cwd)
+      return readGitWorktree(repository)
     }
     case 'commit': {
-      const status = await gitStatus(cwd)
+      const status = await readGitWorktree(repository)
       if (!status.changes.some(change => change.index !== '.' && change.index !== '?')) {
         throw new WorkbenchError('no-staged-changes', '没有已暂存的更改。请先暂存要提交的文件。', 409)
       }
@@ -834,22 +933,22 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
     case 'push': {
       let pushed = await run('git', ['push'], repository)
       if (pushed.code !== 0 && /no upstream branch|has no upstream/i.test(pushed.stderr)) {
-        const branch = (await gitStatus(cwd)).branch
+        const branch = (await readGitWorktree(repository)).branch
         pushed = await run('git', ['push', '--set-upstream', 'origin', branch], repository)
       }
       if (pushed.code !== 0) throw new WorkbenchError('git-failed', pushed.stderr || pushed.stdout, 409)
-      return gitStatus(cwd)
+      return readGitWorktree(repository)
     }
     case 'sync': {
       const pulled = await run('git', ['pull', '--rebase'], repository)
       if (pulled.code !== 0) throw new WorkbenchError('git-failed', pulled.stderr || pulled.stdout, 409)
       let pushed = await run('git', ['push'], repository)
       if (pushed.code !== 0 && /no upstream branch|has no upstream/i.test(pushed.stderr)) {
-        const branch = (await gitStatus(cwd)).branch
+        const branch = (await readGitWorktree(repository)).branch
         pushed = await run('git', ['push', '--set-upstream', 'origin', branch], repository)
       }
       if (pushed.code !== 0) throw new WorkbenchError('git-failed', pushed.stderr || pushed.stdout, 409)
-      return gitStatus(cwd)
+      return readGitWorktree(repository)
     }
     case 'branch.create': args = ['switch', '-c', value ?? '']; break
     case 'branch.rename': {
@@ -1020,9 +1119,12 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
       break
     }
     case 'log': {
+      if (typeof skip !== 'number' || !Number.isSafeInteger(skip) || skip < 0) {
+        throw new WorkbenchError('bad-request', 'invalid commit offset')
+      }
       const head = await run('git', ['rev-parse', '--verify', 'HEAD'], repository)
       if (head.code !== 0) return []
-      return parseGitLog(await checkedGit(repository, ['log', '--topo-order', '--decorate=short', `--format=format:${GIT_LOG_FORMAT}`, '-n', '100']))
+      return parseGitLog(await checkedGit(repository, ['log', '--topo-order', '--decorate=short', `--format=format:${GIT_LOG_FORMAT}`, '-n', String(GIT_LOG_PAGE_SIZE), `--skip=${skip}`]))
     }
     case 'commit.show': {
       const hash = validateCommitHash(value)
@@ -1052,7 +1154,7 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
       const destination = await workspacePath(cwd, path, true)
       if (await lstat(destination.absolute).then(() => true, error => { if (isMissingPath(error)) return false; throw error })) throw new WorkbenchError('already-exists', '目标文件夹已存在')
       await checkedGit(cwd, ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', 'clone', '--', url.href, destination.absolute])
-      return gitStatus(cwd)
+      return readGitWorktree(repository)
     }
     case 'commit.files': { const hash=validateCommitHash(value); return commitFiles(repository, hash, await commitParent(repository, hash)) }
     case 'commit.file.diff': {
@@ -1076,9 +1178,9 @@ export async function gitAction(cwd: string, action: string, path?: string, valu
   const result = await run('git', args, repository)
   const expectedUntrackedDifference = action === 'diff' && value === 'untracked' && result.code === 1
   if (result.code !== 0 && !expectedUntrackedDifference) throw new WorkbenchError('git-failed', result.stderr || result.stdout, 409)
-  if(action!=='diff')return gitStatus(cwd)
+  if(action!=='diff')return readGitWorktree(repository)
   const target=validateGitPath(repository,path)
-  const moved = value === 'staged' ? (await gitStatus(cwd)).changes.find(change=>change.path===target)?.originalPath : undefined
+  const moved = value === 'staged' ? (await readGitWorktree(repository)).changes.find(change=>change.path===target)?.originalPath : undefined
   const head = value === 'untracked' ? undefined : await gitHead(repository)
   const original=value==='untracked'||value==='staged'&&!head?'':await gitObject(repository,`${value==='staged'?`${head}:`:':0:'}${moved??target}`)
   const modified = value === 'staged' ? await gitObject(repository,`:${target}`) : await readWorktreeDiffText(repository,target)

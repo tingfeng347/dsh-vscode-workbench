@@ -7,13 +7,17 @@ import { WorkbenchController } from '../../src/client/workbench/service.ts'
 import { settingsHost } from '../../src/client/settings/settingsHost.ts'
 import type { DshConversationMenus } from '../../src/client/dsh/DshConversationPanel.tsx'
 import { setConversationActionVisible } from '../../src/client/dsh/conversationActionVisibility.ts'
+import { NativeConversation } from '../../src/client/dsh/nativeConversation.ts'
+
+const modelMarkers = vi.hoisted(() => vi.fn((): unknown[] => []))
 
 vi.mock('../../src/client/editor/MonacoEditor.tsx', () => ({
   MonacoEditor: () => null,
   MonacoDiffEditor: () => null,
+  isMacPlatform: () => false,
   preloadMonaco: () => {},
   retainEditorModels: () => {},
-  loadMonaco: () => Promise.resolve({ editor: { registerEditorOpener: () => ({ dispose() {} }) } }),
+  loadMonaco: () => Promise.resolve({ editor: { getModelMarkers: modelMarkers, registerEditorOpener: () => ({ dispose() {} }) } }),
 }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -36,7 +40,7 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void, overrides: Pick<Parameters<typeof Workbench>[0], 'rightSidebar' | 'browser' | 'conversationMenus'> = {}): Promise<WorkbenchController> {
+async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void, overrides: Pick<Parameters<typeof Workbench>[0], 'rightSidebar' | 'browser' | 'conversationMenus' | 'nativeConversation'> = {}): Promise<WorkbenchController> {
   setConversationActionVisible('conversation-placement', false)
   setConversationActionVisible('close-conversation-bar', false)
   setConversationActionVisible('open-native-sidebar', false)
@@ -51,6 +55,7 @@ async function mount(dshPanelId?: string, onOpenDshPanel?: (id: string) => void,
             { provider: 'deepseek-official', model: 'deepseek-v4-pro', id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro', providerName: 'DeepSeek' },
           ], unavailable: [], defaultModel: { provider: 'deepseek-official', model: 'deepseek-flash' } }
         : method === 'git.status' ? {repository:'/tmp/audit', branch:'main', ahead:0, behind:0, changes:[]}
+        : method === 'fs.existingFiles' ? ['sidebar-reference.txt']
         : method === 'fs.list' ? [{ name: 'sidebar-reference.txt', path: 'sidebar-reference.txt', kind: 'file' }, { name: 'index.html', path: 'index.html', kind: 'file' }]
         : method === 'preview.site' ? { url: 'http://127.0.0.1:8123/index.html' }
         : method === 'fs.read' ? { path: 'sidebar-reference.txt', content: 'hello', revision: 'r1', size: 5, binary: false, tooLarge: false }
@@ -469,6 +474,71 @@ it('reveals the conversation when adding a file from a cramped workspace', async
   expect(conversation.querySelector('textarea')?.value).toContain('draft')
 })
 
+it.each(['menu', 'shortcut'])('appends every selected file to one existing draft via %s', async action => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>请一起检查</textarea></div>'
+  document.body.append(conversation)
+  const input = conversation.querySelector('textarea')!
+  const changed = vi.fn()
+  input.addEventListener('input', changed)
+  await mount()
+  const paths = ['sidebar-reference.txt', 'index.html']
+  for (const path of paths) {
+    const row = document.querySelector<HTMLElement>(`[data-tree-path="${path}"]`)!
+    await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true })))
+  }
+  if (action === 'menu') {
+    const row = document.querySelector<HTMLElement>('[data-tree-path="sidebar-reference.txt"]')!
+    await act(async () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+    const button = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.includes('将 2 个文件添加到 DSH 对话'))
+    expect(button).toBeDefined()
+    await act(async () => button!.click())
+  } else {
+    await act(async () => document.querySelector('[role="tree"]')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', metaKey: true, altKey: true, bubbles: true }),
+    ))
+  }
+  await vi.waitFor(() => expect(input.value).toBe('请一起检查 `sidebar-reference.txt` `index.html` '))
+  expect(changed).toHaveBeenCalledTimes(1)
+  expect(input.selectionStart).toBe(input.value.length)
+})
+
+it('appends terminal output to the active draft with one reference per file and line', async () => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>已有问题</textarea></div>'
+  document.body.append(conversation)
+  const input = conversation.querySelector('textarea')!
+  const service = await mount()
+  const selection = 'failed\n  at sidebar-reference.txt:2:3\n  at /tmp/audit/sidebar-reference.txt:2:5\n  at removed.ts:7'
+  await act(async () => {
+    service.registerBottomPanel({ id: 'terminal', title: '终端', component: ({ onAskDsh }) =>
+      <button id="ask-terminal" onClick={() => onAskDsh!(selection)}>问 DSH</button> })
+    service.toggleBottomPanel('terminal')
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('#ask-terminal')!.click())
+  await vi.waitFor(() => expect(input.value).toBe(`已有问题\n${selection}\n\`sidebar-reference.txt:2\` `))
+})
+
+it('adds a problem message, source, coordinates and range to the draft', async () => {
+  const conversation = document.createElement('div')
+  conversation.dataset.phase = 'active'
+  conversation.innerHTML = '<div data-conversation-scroll></div><div data-composer-card><textarea>诊断</textarea></div>'
+  document.body.append(conversation)
+  const service = await mount()
+  modelMarkers.mockReturnValueOnce([{
+    owner: 'ts', source: 'typescript', severity: 8, message: 'Type mismatch',
+    resource: new URL('file:///tmp/audit/sidebar-reference.txt'),
+    startLineNumber: 3, startColumn: 7, endLineNumber: 5, endColumn: 2,
+  }])
+  await act(async () => document.querySelector<HTMLElement>('[data-tree-path="sidebar-reference.txt"]')!.click())
+  await act(async () => service.toggleBottomPanel('problems'))
+  await act(async () => document.querySelector<HTMLButtonElement>('.dvw-problem-row button:last-child')!.click())
+  await vi.waitFor(() => expect(conversation.querySelector('textarea')!.value)
+    .toBe('诊断\nsidebar-reference.txt:3:7 [typescript]\nType mismatch\n`sidebar-reference.txt:3-5` '))
+})
+
 it('reports the fitted separator range without saving the temporary left-pane width', async () => {
   vi.stubGlobal('innerWidth', 1042)
   await mount(undefined, undefined, { rightSidebar: mockNativeDock('push', 299.4) })
@@ -548,6 +618,96 @@ it('opens the official sidebar from the conversation menu and keeps it open on r
   await act(async () => menu!.resolve({ sessionId: 's' }).find(item => item.id === 'open-native-sidebar')!.run())
   expect(document.querySelector('[data-act-id="native-sidebar"]')?.getAttribute('aria-expanded')).toBe('true')
   expect(menu!.resolve({ sessionId: 'other' })).toEqual([])
+})
+
+it('keeps the workbench conversation in place when a native dock is shown without a manual request', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => undefined,
+    closeIn: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  await mount(undefined, undefined, { rightSidebar: sidebar, nativeConversation })
+  const nativeToggle = document.querySelector<HTMLButtonElement>('[data-act-id="native-sidebar"]')!
+  await act(async () => nativeToggle.click())
+  expect(nativeToggle.getAttribute('aria-expanded')).toBe('true')
+  expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    await act(async () => {})
+    expect(nativeToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  } finally {
+    release()
+  }
+})
+
+it('closes only the workbench conversation from its own menu', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const closeIn = vi.fn()
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    closeIn,
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  let menu: Parameters<DshConversationMenus['register']>[0] | undefined
+  await mount(undefined, undefined, {
+    rightSidebar: sidebar,
+    nativeConversation,
+    conversationMenus: { register: value => { menu = value; return () => {} } },
+  })
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    const close = menu!.resolve({ sessionId: 's' }).find(item => item.id === 'close-conversation-bar')!
+    await act(async () => close.run())
+    expect(closeIn).not.toHaveBeenCalled()
+    expect(surface.isConnected).toBe(true)
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBeUndefined()
+  } finally {
+    release()
+  }
+})
+
+it('closes only the native conversation from the sidebar header action', async () => {
+  const rightSidebar = mockNativeDock('push')!
+  const closeIn = vi.fn()
+  const sidebar = {
+    ...rightSidebar,
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    closeIn,
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  await mount(undefined, undefined, { rightSidebar: sidebar, nativeConversation })
+  const surface = document.createElement('div')
+  document.body.append(surface)
+  let release!: () => void
+  await act(async () => { release = nativeConversation.attach('s' as never, surface, false, Symbol(), 'conversation' as never) })
+  try {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('dvw-workbench-conversation-action', {
+        detail: { sessionId: 's', action: 'close-sidebar' },
+      }))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    expect(closeIn).toHaveBeenCalledWith('s', 'conversation')
+    expect(document.querySelector<HTMLElement>('.dvw-overlay')?.dataset.dvwChat).toBe('true')
+  } finally {
+    release()
+  }
 })
 
 it('cancels a pending official browser open when the selected Session changes', async () => {

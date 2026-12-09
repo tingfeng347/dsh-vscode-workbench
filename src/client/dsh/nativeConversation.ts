@@ -63,10 +63,9 @@ export class NativeConversation {
     if (sessionId === undefined) return
     const surfaces = this.surfaces.get(sessionId)
     if (surfaces === undefined) return
-    const first = surfaces.values().next().value
-    if (surfaces.size === 1) return first
     const activeId = this.sidebar.active()?.id
-    return Array.from(surfaces).find(surface => surface.tabId === activeId) ?? first
+    if (activeId !== undefined) return Array.from(surfaces).find(surface => surface.tabId === activeId)
+    return surfaces.values().next().value
   }
 
   subscribe = (listener: () => void) => {

@@ -146,7 +146,7 @@ button.dvw-bottom-title{cursor:pointer}.dvw-bottom-title:hover,.dvw-bottom-title
 .dvw-diff-scroll-preview{position:absolute;z-index:4;right:18px;max-width:min(400px,70cqw);width:max-content;padding:8px 10px;border:1px solid var(--dvw-border);border-radius:5px;background:var(--dvw-base);color:var(--dvw-text);white-space:pre-wrap;overflow-wrap:anywhere;pointer-events:none;font:11px/1.5 monospace;box-shadow:0 2px 10px #0002}
 .dvw-tab-list{display:flex;min-width:0;flex:1;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none}.dvw-tab-list::-webkit-scrollbar{display:none}.dvw-monaco-diff{position:absolute;inset:0}.dvw-diff-toolbar{justify-content:flex-end}.dvw-group-head{gap:2px;padding-left:2px}.dvw-group-toggle{min-width:0;height:30px;flex:1;border:0;border-radius:5px;background:transparent;color:var(--dvw-text);font:inherit;font-weight:600;display:flex;align-items:center;gap:5px;padding:0 7px;cursor:pointer;text-align:left}.dvw-group-toggle:hover{background:var(--dvw-hover)}.dvw-graph-entry[data-expanded=true]{background:color-mix(in srgb,var(--dvw-accent) 5%,transparent)}.dvw-commit-files{padding:1px 0 5px 26px}.dvw-commit-file{width:100%;height:22px;border:0;background:transparent;color:var(--dvw-text);display:flex;align-items:center;gap:6px;padding:0 7px;text-align:left;cursor:pointer}.dvw-commit-file:hover{background:var(--dvw-hover)}.dvw-commit-file-name{white-space:nowrap}.dvw-commit-file-dir{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dvw-text-3);font-size:11px}
 .dvw-confirm.dvw-rename-preview{width:min(600px,90vw)}.dvw-rename-preview-list{max-height:42vh;overflow:auto;margin:8px 0 12px}.dvw-rename-preview-list details{padding:4px}.dvw-rename-preview-list details>div{display:flex;gap:8px;align-items:baseline;padding:3px 6px;overflow-wrap:anywhere}.dvw-rename-preview-list del,.dvw-rename-preview-list ins{font-family:monospace;white-space:pre-wrap}.dvw-rename-preview-list del{color:var(--dvw-error)}.dvw-rename-preview-list ins{color:var(--dvw-success)}
-.dvw-problems{height:100%;overflow:auto;padding:4px 8px;color:var(--dvw-text)}.dvw-problems p{margin:8px}.dvw-problems summary{cursor:pointer;padding:4px 6px}.dvw-problems summary span,.dvw-problems button span:nth-last-child(-n+2):not(:first-of-type){color:var(--dvw-text-3)}.dvw-problems button{display:flex;align-items:baseline;gap:6px;width:100%;padding:3px 6px 3px 24px;border:0;background:none;color:inherit;text-align:left}.dvw-problems button:hover,.dvw-problems button:focus-visible{background:var(--dvw-surface-2)}.dvw-problems button span:first-of-type{overflow-wrap:anywhere}
+.dvw-problems{height:100%;overflow:auto;padding:4px 8px;color:var(--dvw-text)}.dvw-problems p{margin:8px}.dvw-problems summary{cursor:pointer;padding:4px 6px}.dvw-problems summary span,.dvw-problems button span:nth-last-child(-n+2):not(:first-of-type){color:var(--dvw-text-3)}.dvw-problems button{display:flex;align-items:baseline;gap:6px;width:100%;padding:3px 6px 3px 24px;border:0;background:none;color:inherit;text-align:left}.dvw-problem-row{display:flex;align-items:start}.dvw-problem-row button:first-child{flex:1;min-width:0}.dvw-problem-row button:last-child{width:auto;white-space:nowrap;padding:3px 6px}.dvw-problems button:hover,.dvw-problems button:focus-visible{background:var(--dvw-surface-2)}.dvw-problems button span:first-of-type{overflow-wrap:anywhere}
 .dvw-status-problems{display:flex;align-items:center;flex:none;height:22px;gap:8px;padding:0 4px;color:inherit;font:inherit}
 .dvw-status-problems>span{display:flex;align-items:center;gap:4px}
 .dvw-symbol-outline{max-height:35%;border-top:1px solid var(--dvw-border)}.dvw-symbol-outline>.dvw-outline-head{justify-content:flex-start;gap:4px;width:100%;background:none;border:0;color:inherit;cursor:pointer}.dvw-symbol-outline .dvw-outline-list{min-height:0;overflow:auto}
@@ -325,10 +325,32 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-commit-ai{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:24px;min-width:24px;height:24px;padding:0;border:0;background:transparent;color:var(--dvw-text-3)}
 .dvw-commit-ai:hover:not(:disabled){background:var(--dvw-hover);color:var(--dvw-text)}
 .dvw-scm-panes,.dvw-scm-changes,.dvw-scm-panes>.dvw-graph{display:flex;flex-direction:column;min-height:0}
+.dvw-scm-title{flex:none;justify-content:space-between}
+.dvw-scm-repository-panels{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.dvw-scm-repository-panels[hidden],.dvw-scm-panes>.dvw-graph[hidden]{display:none}
+.dvw-scm-shared-graph-host{flex:0 0 auto;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--dvw-border);background:var(--dvw-side)}
+.dvw-scm-shared-graph-host[hidden]{display:none}
+.dvw-scm-shared-graph-host>.dvw-graph{min-height:0;margin:0;padding:0;border-top:0}
+.dvw-scm-shared-graph-host .dvw-graph-list{max-height:min(260px,38vh);overflow:auto;overscroll-behavior:contain}
+.dvw-graph-repository-picker{position:relative;display:inline-flex;flex:0 1 auto;width:max-content;min-width:8em;max-width:calc(100% - 88px);height:22px;margin-left:4px}
+.dvw-graph-repository-picker-label,.dvw-graph-repository-select{font:inherit;font-weight:500}
+.dvw-graph-repository-picker-label{display:block;min-width:0;visibility:hidden;padding:0 22px 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.dvw-graph-repository-select{position:absolute;inset:0;width:100%;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dvw-text);padding:0 22px 0 4px;cursor:pointer}
+.dvw-graph-repository-select:hover{background:var(--dvw-hover)}
+.dvw-graph-repository-select:focus-visible{outline:1px solid var(--dvw-accent);outline-offset:-1px}
+.dvw-scm-repository+.dvw-scm-repository{border-top:1px solid var(--dvw-border);margin-top:8px}
+.dvw-scm-repository[data-active=true]>.dvw-scm-panes>.dvw-scm-changes>.dvw-scm-head{background:var(--dvw-active)}
+.dvw-scm-repository-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dvw-scm-panes[data-stacked=true] .dvw-git{overflow:visible}
+.dvw-scm-panes[data-stacked=true] .dvw-graph-list{max-height:300px;overflow:auto}
 .dvw-scm-panes,.dvw-scm-panes>section[data-expanded=true]{flex:1 1 0}
 .dvw-scm-panes>section[data-expanded=false]{flex:none}
 .dvw-scm-panes>.dvw-graph{margin:0;padding:0;border-top:1px solid var(--dvw-border)}
 .dvw-scm-panes[data-split=true]>.dvw-scm-changes{flex:0 0 var(--dvw-scm-changes-height,50%)}
+.dvw-scm-panes[data-split=true]>.dvw-scm-repository-panels{flex:0 0 var(--dvw-scm-changes-height,50%)}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host{flex:1 1 0;border-top:0}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host>.dvw-graph{flex:1 1 0}
+.dvw-scm-panes[data-split=true]>.dvw-scm-shared-graph-host .dvw-graph-list{flex:1 1 0;max-height:none}
 .dvw-scm-panes[data-split=true]>.dvw-graph{border-top:0}
 .dvw-scm-resizer{position:relative;z-index:6;flex:0 0 6px;margin-block:-3px;cursor:ns-resize;touch-action:none}
 .dvw-scm-resizer::after{content:"";position:absolute;inset:2px 0 auto;height:1px;background:var(--dvw-border);pointer-events:none}
@@ -336,8 +358,10 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-changes .dvw-git,.dvw-scm-panes .dvw-graph-list{min-height:0;overflow:auto;overscroll-behavior:contain}
 .dvw-scm-panes .dvw-group-head{flex:none}
 .dvw-scm-panes .dvw-group-head:is(:hover,:focus-within),
-:is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:var(--dvw-hover)}
+:is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}
 .dvw-scm-panes .dvw-group-toggle:hover,.dvw-ssh-section-head .dvw-group-toggle:hover{background:transparent}
+.dvw-scm-panes[data-stacked=true],.dvw-scm-panes[data-stacked=true]>section{flex:none}
+.codicon-repo:before{content:"\ea62"}
 .dvw-git .dvw-group-head{padding-left:4px}
 .dvw-git .dvw-group-head>.dvw-group-toggle{padding-left:0;gap:3px}
 .dvw-git .dvw-group-head>.dvw-icon{visibility:hidden}
@@ -360,7 +384,11 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-change-path small{overflow:hidden;text-overflow:ellipsis;color:var(--dvw-text-3)}
 .dvw-change:not(:hover):not(:focus-within) .dvw-icon{display:none}
 .dvw-change-folder{padding-left:10px}
-.dvw-change-folder summary{cursor:pointer;line-height:22px}
+.dvw-change-folder summary{display:flex;align-items:center;gap:3px;cursor:pointer;min-height:22px;list-style:none}
+.dvw-change-folder summary::-webkit-details-marker{display:none}
+.dvw-change-folder summary:hover{background:var(--dvw-hover)}
+.dvw-change-folder summary .dvw-chevron{flex:none}
+.dvw-change-folder summary .dvw-file-icon{margin-right:2px}
 .dvw-commit-ai[aria-busy=true]{background:var(--dvw-hover);color:var(--dvw-text)}
 .dvw-scm-stop{display:grid;place-items:center;width:16px;height:16px;border:1px solid currentColor;border-radius:50%}
 .dvw-scm-stop::after{content:"";width:6px;height:6px;border-radius:1px;background:currentColor}
@@ -926,9 +954,12 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-dvw-workbench-activ
 .dvw-explorer-head>.dvw-toolbar{flex-shrink:0;gap:1px}
 .dvw-explorer-head .dvw-icon{width:24px;padding:0}
 .dvw-explorer-head .dvw-icon[aria-pressed=true]{background:var(--dvw-active);color:var(--dvw-text)}
+:is([data-dvw-conversation-panel],.dvw-native-conversation) [data-composer-chip]>:nth-child(n+2){display:none!important}
 .codicon-eye:before{content:"\ea70"}.codicon-eye-closed:before{content:"\eae7"}
 .dvw-graph>.dvw-group-head{padding-left:4px}
-.dvw-graph>.dvw-group-head>.dvw-group-toggle{padding-left:0;gap:3px}
+.dvw-graph-loading,.dvw-graph-more{display:block;width:100%;padding:7px;text-align:center;color:var(--dvw-text-3);font:inherit}.dvw-graph-more{border:0;background:transparent;color:var(--dvw-text-2);cursor:pointer}.dvw-graph-more:hover{background:var(--dvw-hover)}
+.dvw-graph>.dvw-group-head>.dvw-group-toggle{flex:0 0 auto;padding-right:3px;padding-left:0;gap:3px}
+.dvw-graph>.dvw-group-head>.dvw-icon{margin-left:auto}
 .codicon-gripper:before{content:"\eb04"}
 `
 

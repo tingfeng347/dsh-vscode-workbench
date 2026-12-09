@@ -20,9 +20,17 @@ describe('workbench settings section', () => {
 
   it('keeps the workbench layout untouched while settings are open', () => {
     const workbench = readSource('src/client/workbench/Workbench.tsx')
-    expect(workbench).toContain('const chatShown=!sidebarConversationShown&&chatVisible&&!showingDshPanel')
+    expect(workbench).toContain('const chatShown=chatVisible&&!showingDshPanel')
     expect(workbench).toContain('const sidebarConversationShown=useConversationSidebar&&sidebarConversation!==undefined&&!dshTabActive')
     expect(workbench).toContain('const showingDshPanel=dshTabId!==undefined&&dshTabActive')
+  })
+
+  it('keeps the resident and native-sidebar conversations as independent panes', () => {
+    const workbench = readSource('src/client/workbench/Workbench.tsx')
+    expect(workbench).toContain('chatVisible:chatVisible&&!dshTabActive&&dockedConversation===undefined')
+    expect(workbench).toContain('else setChatVisible(value=>!value)')
+    expect(workbench).toContain("const chatShown=chatVisible&&!showingDshPanel&&!chatSuppressedBySidebar&&dockedConversation===undefined")
+    expect(workbench).not.toContain("sidebarConversationShown&&useConversationSidebar&&sessionId!==undefined")
   })
 
   it('offers a code minimap switch backed by a persisted preference', () => {

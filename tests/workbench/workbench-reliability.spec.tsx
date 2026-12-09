@@ -8,7 +8,7 @@ import { settingsHost } from '../../src/client/settings/settingsHost.ts'
 import { WorkbenchController } from '../../src/client/workbench/service.ts'
 import { disposeTypeScriptProject } from '../../src/client/editor/typescriptProject.ts'
 import { setConversationActionVisible } from '../../src/client/dsh/conversationActionVisibility.ts'
-import type { FileEntry, GitChange } from '../../src/shared/types.ts'
+import type { FileEntry, GitChange, GitCommit } from '../../src/shared/types.ts'
 import type { DshConversationMenus } from '../../src/client/dsh/DshConversationPanel.tsx'
 import { NativeConversation } from '../../src/client/dsh/nativeConversation.ts'
 import { getWatchExpanded } from '../../src/client/workspace/watch-paths.ts'
@@ -57,6 +57,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 let root: Root | undefined
 let conversationMenu: Parameters<DshConversationMenus['register']>[0] | undefined
 const conversationMenus: DshConversationMenus = { register: value => { conversationMenu = value; return () => { conversationMenu = undefined } } }
+let nativeMount: {
+  rightSidebar?: Parameters<typeof Workbench>[0]['rightSidebar']
+  nativeConversation?: NativeConversation
+  nativeConversationInput?: Parameters<typeof Workbench>[0]['nativeConversationInput']
+} = {}
 async function openConversation() {
   await act(async () => conversationMenu!.resolve({ sessionId: 's' })[0]!.run())
 }
@@ -87,6 +92,7 @@ afterEach(async () => {
   disposeTypeScriptProject(state.monaco as never)
   state.models.clear()
   vi.unstubAllGlobals(); localStorage.clear(); document.body.replaceChildren(); sockets.length = 0
+  nativeMount = {}
   vi.useRealTimers()
 })
 async function mount(service = new WorkbenchController(), visible = true, dshPanelId?: string, handlers: { open?(panelId: string): void; restore?(): void } = {}) {
@@ -95,7 +101,7 @@ async function mount(service = new WorkbenchController(), visible = true, dshPan
   setConversationActionVisible('open-native-sidebar', false)
   if (visible) service.show()
   const node = document.createElement('div'); document.body.append(node); root = createRoot(node)
-  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" conversationMenus={conversationMenus} dshPanelId={dshPanelId} onOpenDshPanel={handlers.open} onRestoreConversation={handlers.restore}/>) })
+  await act(async () => { root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" conversationMenus={conversationMenus} dshPanelId={dshPanelId} onOpenDshPanel={handlers.open} onRestoreConversation={handlers.restore} {...nativeMount}/>) })
   return service
 }
 type FakeModelCatalog = {
@@ -133,6 +139,7 @@ async function setup(
     else if (method === 'fs.list') value = typeof files === 'function' ? files(String(body.path ?? '')) : files
     else if (method === 'lsp.status' || method === 'ssh.connections') value = []
     else if (method === 'ssh.hosts') value = { hosts: [] }
+    else if (method === 'git.repositories') value = [{ path: '.', name: 'audit' }]
     else if (method === 'git.status') value = { repository: '/tmp/audit', branch: 'master', ahead: 0, behind: 0, changes: gitChanges }
     else if (method === 'git.action' && body.action === 'diff') value = { diff: '', original: 'before', modified: 'after' }
     else if (method === 'git.action') value = body.action === 'log' ? [] : { repository: '/tmp/audit', branch: 'master', ahead: 0, behind: 0, changes: gitChanges }
@@ -750,11 +757,144 @@ it('opens the DSH conversation with a file reference when asking from a change b
   panel.dataset.dvwConversationPanel = ''
   panel.append(card)
   document.body.append(panel)
-  await act(async () => review.onAsk!(review.changes[0]!))
+  await act(async () => {
+    review.onAsk!(review.changes[0]!)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    review.onAsk!(review.changes[0]!)
+  })
   await vi.waitFor(() => expect(composer.value).toBe('`a.txt:1` '))
   expect(document.querySelector('.dvw-chat')).not.toBeNull()
   expect(document.querySelector('.dvw-file-ai-menu')).toBeNull()
   await act(async () => review.onKeep('8:0'))
+})
+
+it('adds one reference to the native sidebar without revealing the resident conversation', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+  localStorage.setItem('dvw:dsh-chat-visible', 'closed')
+  const resident = document.createElement('section')
+  resident.innerHTML = '<div data-conversation-scroll><div data-composer-card><textarea id="resident-composer"></textarea></div></div>'
+  resident.dataset.phase = 'active'
+  document.body.append(resident)
+
+  const nativeRoot = document.createElement('div')
+  nativeRoot.dataset.dvwNativeConversation = 'visible'
+  nativeRoot.innerHTML = '<div data-composer-card><textarea id="native-composer"></textarea></div>'
+  document.body.append(nativeRoot)
+
+  const panel = document.createElement('div')
+  panel.dataset.sidebarRightPanel = 'push'
+  panel.dataset.sidebarRightSession = 's'
+  panel.dataset.sidebarRightOpen = 'true'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
+  const column = document.createElement('div')
+  column.dataset.rightbarCol = ''
+  column.append(panel)
+  document.body.append(column)
+
+  const sidebar = {
+    mounted: { getSnapshot: () => 's', subscribe: () => () => {} },
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    openTab: vi.fn(),
+    focus: vi.fn(),
+    closeIn: vi.fn(),
+    isExpanded: () => true,
+    toggleExpanded: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  nativeConversation.attach('s' as never, nativeRoot, false, Symbol(), 'conversation' as never)
+  nativeMount = { rightSidebar: sidebar as never, nativeConversation }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-act-id="native-sidebar"]')!.click())
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+
+  await act(async () => state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!))
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#native-composer')?.value).toBe('`a.txt:1` '))
+  expect(document.querySelector<HTMLTextAreaElement>('#resident-composer')?.value).toBe('')
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+})
+
+it('writes references through the shared DSH input without revealing the resident conversation', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+  localStorage.setItem('dvw:dsh-chat-visible', 'closed')
+  const addReferences = vi.fn(() => true)
+  nativeMount = { nativeConversationInput: { addReferences } }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  await act(async () => {
+    state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!)
+    state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!)
+  })
+
+  expect(addReferences).toHaveBeenCalledOnce()
+  expect(addReferences).toHaveBeenCalledWith('s', [expect.objectContaining({ label: 'a.txt:1', ref: '@a.txt:1' })])
+  expect(document.querySelector('.dvw-chat')).toBeNull()
+})
+
+it('mirrors one shared-input reference into both visible conversation panes', async () => {
+  localStorage.setItem('dvw:ai-review-mode', 'all')
+  localStorage.setItem('dvw:ai-review-follow', 'off')
+
+  const resident = document.createElement('section')
+  resident.innerHTML = '<div data-conversation-scroll><div data-composer-card><textarea id="resident-composer"></textarea></div></div>'
+  resident.dataset.phase = 'active'
+  document.body.append(resident)
+
+  const nativeRoot = document.createElement('div')
+  nativeRoot.dataset.dvwNativeConversation = 'visible'
+  nativeRoot.innerHTML = '<div data-composer-card><textarea id="native-composer"></textarea></div>'
+  document.body.append(nativeRoot)
+
+  const panel = document.createElement('div')
+  panel.dataset.sidebarRightPanel = 'push'
+  panel.dataset.sidebarRightSession = 's'
+  panel.dataset.sidebarRightOpen = 'true'
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
+  const column = document.createElement('div')
+  column.dataset.rightbarCol = ''
+  column.append(panel)
+  document.body.append(column)
+
+  const sidebar = {
+    mounted: { getSnapshot: () => 's', subscribe: () => () => {} },
+    openTabs: { getSnapshot: () => [{ sessionId: 's', kind: 'dvw-conversation', tabId: 'conversation' }] },
+    active: () => ({ id: 'conversation' }),
+    openTab: vi.fn(),
+    focus: vi.fn(),
+    closeIn: vi.fn(),
+    isExpanded: () => true,
+    toggleExpanded: vi.fn(),
+  }
+  const slots = { snapshot: () => [{}], subscribe: () => () => {} }
+  const nativeConversation = new NativeConversation(sidebar as never, slots as never)
+  nativeConversation.attach('s' as never, nativeRoot, false, Symbol(), 'conversation' as never)
+  const addReferences = vi.fn(() => {
+    const composer = document.querySelector<HTMLTextAreaElement>('#native-composer')!
+    composer.value = '`a.txt:1` '
+    return true
+  })
+  nativeMount = { rightSidebar: sidebar as never, nativeConversation, nativeConversationInput: { addReferences } }
+
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [{
+    id: '8:0', seq: 8, path: 'a.txt', before: 'old', after: 'disk', created: false,
+  }])
+  await vi.waitFor(() => expect(state.editor?.review?.changes).toHaveLength(1))
+  expect(document.querySelector('.dvw-chat')).not.toBeNull()
+
+  await act(async () => state.editor!.review!.onAsk!(state.editor!.review!.changes[0]!))
+  await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('#resident-composer')?.value).toBe('`a.txt:1` '))
+  expect(document.querySelector<HTMLTextAreaElement>('#native-composer')?.value).toBe('`a.txt:1` ')
+  expect(addReferences).toHaveBeenCalledOnce()
 })
 
 it('asks about a Git diff by inserting its reference into the visible DSH composer', async () => {
@@ -1193,6 +1333,251 @@ it('puts branch controls in the status bar and commit metadata in the hover card
   expect(hover?.textContent).toContain('已更改 1 个文件')
   await act(async () => { row.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true})) })
   expect(document.querySelector('.dvw-commit-hover')).toBeNull()
+})
+
+async function setupMultipleRepositories() {
+  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
+  await setup(false, {})
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!
+  const repositories = [{ path: '.', name: 'parent' }, { path: 'modules/child', name: 'child' }]
+  const changes = new Map(repositories.map(row => [row.path, [{
+    path: 'same.txt', index: 'M', worktree: '.', staged: true, untracked: false,
+  }] as GitChange[]]))
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    const body = JSON.parse(String(options?.body)) as { repository?: string; action?: string; value?: string }
+    const method = String(url).split('/').at(-1)
+    if (method === 'git.repositories') return Response.json({ ok: true, value: repositories })
+    const path = body.repository ?? '.'
+    const status = () => ({ repository: path === '.' ? '/tmp/audit' : '/tmp/audit/modules/child',
+      branch: path === '.' ? 'main' : 'feature', ahead: 0, behind: 0, changes: changes.get(path) ?? [] })
+    if (method === 'git.status') return Response.json({ ok: true, value: status() })
+    if (method === 'git.action') {
+      if (body.action === 'log') return Response.json({ ok: true, value: graphCommits(path, 2) })
+      if (body.action === 'branch.list') return Response.json({ ok: true, value: [{ name: status().branch }] })
+      if (body.action === 'commit') changes.set(path, [])
+      if (body.action === 'diff') return Response.json({ ok: true, value: { original: 'before', modified: path, diff: '' } })
+      return Response.json({ ok: true, value: status() })
+    }
+    return originalFetch(url, options)
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
+  return { repositories }
+}
+
+function repositoryPanel(path: string) {
+  return Array.from(document.querySelectorAll<HTMLElement>('.dvw-scm-repository')).find(panel => panel.dataset.repository === path)!
+}
+
+async function typeCommitMessage(panel: HTMLElement, message: string) {
+  await act(async () => {
+    const input = panel.querySelector<HTMLTextAreaElement>('.dvw-commit-input')!
+    input.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, message)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('shows both repository commit forms and changes together, preserves independent drafts and scopes a child commit', async () => {
+  await setupMultipleRepositories()
+  expect(document.querySelectorAll('.dvw-scm-repository')).toHaveLength(2)
+  expect(document.querySelectorAll('.dvw-commit-input')).toHaveLength(2)
+  expect(repositoryPanel('.').querySelector('.dvw-scm-repository-name')?.textContent).toBe('parent')
+  expect(repositoryPanel('modules/child').querySelector('.dvw-scm-repository-name')?.textContent).toBe('child')
+  for (const path of ['.', 'modules/child']) expect(repositoryPanel(path).querySelector('.dvw-change-path')?.textContent).toContain('same.txt')
+  await typeCommitMessage(repositoryPanel('.'), 'feat: parent draft')
+  await typeCommitMessage(repositoryPanel('modules/child'), 'feat: child change')
+  expect(document.querySelector('.dvw-status-branch-name')?.textContent).toBe('feature')
+  expect(document.querySelectorAll('.dvw-status .dvw-scm-status')).toHaveLength(1)
+  await act(async () => repositoryPanel('modules/child').querySelector<HTMLButtonElement>('.dvw-commit-button')!.click())
+  const commitRequests = vi.mocked(fetch).mock.calls.map(([, options]) => JSON.parse(String(options?.body))).filter(body => body.action === 'commit')
+  expect(commitRequests).toEqual([expect.objectContaining({ repository: 'modules/child', value: 'feat: child change' })])
+  expect(repositoryPanel('modules/child').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('')
+  expect(repositoryPanel('.').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('feat: parent draft')
+  expect(repositoryPanel('.').querySelectorAll('.dvw-change')).toHaveLength(1)
+  expect(repositoryPanel('modules/child').querySelectorAll('.dvw-change')).toHaveLength(0)
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
+  expect(repositoryPanel('.').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('feat: parent draft')
+})
+
+it('collapses repositories independently and keeps branch menus and diffs in their own repository', async () => {
+  await setupMultipleRepositories()
+  await typeCommitMessage(repositoryPanel('.'), 'parent draft')
+  await typeCommitMessage(repositoryPanel('modules/child'), 'child draft')
+  await act(async () => repositoryPanel('.').querySelector<HTMLButtonElement>('.dvw-scm-head .dvw-group-toggle')!.click())
+  expect(repositoryPanel('.').querySelector('.dvw-commit-input')).toBeNull()
+  expect(repositoryPanel('.').querySelector('.dvw-graph')).toBeNull()
+  expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('modules/child 0')
+  expect(repositoryPanel('modules/child').querySelector('.dvw-commit-input')).not.toBeNull()
+  await act(async () => repositoryPanel('.').querySelector<HTMLButtonElement>('.dvw-scm-head .dvw-group-toggle')!.click())
+  expect(repositoryPanel('.').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('parent draft')
+  await act(async () => repositoryPanel('modules/child').querySelector<HTMLButtonElement>('[title="切换分支（feature）"]')!.click())
+  expect(repositoryPanel('modules/child').querySelector('.dvw-branch-current')?.textContent).toBe('当前分支：feature')
+  expect(document.querySelector('.dvw-status .dvw-branch-menu')).toBeNull()
+  expect(repositoryPanel('.').querySelector('.dvw-branch-menu')).toBeNull()
+  await act(async () => repositoryPanel('modules/child').querySelector<HTMLElement>('.dvw-change')!.click())
+  expect(state.diff?.sourcePath).toBe('modules/child/same.txt')
+  const requests = vi.mocked(fetch).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+  expect(requests.find(body => body.action === 'diff')).toMatchObject({ repository: 'modules/child', path: 'same.txt' })
+})
+
+it('shows one shared graph and switches it between repositories', async () => {
+  await setupMultipleRepositories()
+  expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
+  expect(repositoryPanel('.').querySelector('.dvw-graph')).toBeNull()
+  expect(repositoryPanel('modules/child').querySelector('.dvw-graph')).toBeNull()
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(2)
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('. 0')
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="选择图表仓库"]')!
+  expect(document.querySelector('.dvw-graph-repository-picker-label')?.textContent).toBe('parent')
+  expect(select.value).toBe('.')
+  await act(async () => {
+    select.value = 'modules/child'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('modules/child 0')
+  expect(document.querySelector('.dvw-graph-repository-picker-label')?.textContent).toBe('child')
+  expect(repositoryPanel('modules/child').dataset.active).toBe('true')
+  const logRequests = vi.mocked(fetch).mock.calls
+    .map(([, options]) => JSON.parse(String(options?.body)))
+    .filter(body => body.action === 'log')
+  expect(logRequests.at(-1)?.repository).toBe('modules/child')
+})
+
+it('resizes the shared graph in multi-repository mode and hides the divider while collapsed', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+  try {
+    await setupMultipleRepositories()
+    const handle = () => document.querySelector<HTMLElement>('.dvw-scm-resizer')
+    const position = () => handle()?.getAttribute('aria-valuenow')
+    const pointer = (type: string, clientY: number) => new MouseEvent(type, { bubbles: true, button: 0, clientY })
+    expect(handle()).not.toBeNull()
+    expect(position()).toBe('300')
+    expect(document.querySelector('.dvw-scm-panes > .dvw-scm-repository-panels')).not.toBeNull()
+    expect(document.querySelector('.dvw-scm-panes > .dvw-scm-shared-graph-host')).not.toBeNull()
+    await act(async () => {
+      handle()!.dispatchEvent(pointer('pointerdown', 300))
+      window.dispatchEvent(pointer('pointermove', 220))
+    })
+    expect(position()).toBe('220')
+    await act(async () => { window.dispatchEvent(pointer('pointerup', 220)) })
+    expect(localStorage.getItem('dvw:scm-changes-fraction')).toBe(String(220 / 600))
+    const graphToggle = document.querySelector<HTMLButtonElement>('.dvw-scm-shared-graph-host .dvw-group-toggle')!
+    await act(async () => { graphToggle.click() })
+    expect(handle()).toBeNull()
+    expect(document.querySelector('.dvw-graph-list')).toBeNull()
+    await act(async () => { graphToggle.click() })
+    expect(position()).toBe('220')
+    expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
+  } finally {
+    height.mockRestore()
+  }
+})
+
+function graphCommits(prefix: string, count: number, skip = 0): GitCommit[] {
+  return Array.from({ length: count }, (_, index) => ({
+    hash: `${prefix}-${skip + index}`, parents: index + 1 < count ? [`${prefix}-${skip + index + 1}`] : [],
+    subject: `${prefix} ${skip + index}`, author: 'Test', date: '2026-12-09T00:00:00Z', refs: [],
+  }))
+}
+
+async function setupGraphPages(load: (skip: number) => Promise<Response>) {
+  localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
+  await setup(false, {})
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation((url, options) => {
+    const body = JSON.parse(String(options?.body)) as { action?: string; skip?: number }
+    return body.action === 'log' ? load(body.skip!) : originalFetch(url, options)
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新提交图表"]')!.click())
+}
+
+function scrollGraph(scrollTop = 800) {
+  const list = document.querySelector<HTMLDivElement>('.dvw-graph-list')!
+  Object.defineProperties(list, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1100 },
+    scrollTop: { configurable: true, value: scrollTop },
+  })
+  list.dispatchEvent(new Event('scroll'))
+}
+
+it('loads the graph in batches of 50, ignores repeated scrolls in flight and stops at the last page', async () => {
+  const commits = graphCommits('history', 123)
+  let finish!: (response: Response) => void
+  const load = vi.fn(async (skip: number) => skip === 50
+    ? new Promise<Response>(resolve => { finish = resolve })
+    : Response.json({ ok: true, value: commits.slice(skip, skip + 50) }))
+  await setupGraphPages(load)
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(50)
+  await act(async () => scrollGraph(0))
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0])
+  await act(async () => { scrollGraph(); scrollGraph(); scrollGraph() })
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50])
+  expect(document.querySelector('.dvw-graph-list')?.getAttribute('aria-busy')).toBe('true')
+  await act(async () => finish(Response.json({ ok: true, value: commits.slice(50, 100) })))
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(100)
+  await act(async () => scrollGraph())
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(123)
+  await act(async () => scrollGraph())
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 100])
+  expect(document.querySelector('.dvw-graph-more')).toBeNull()
+})
+
+it.each(['success', 'error'])('ignores an older first page finishing with %s after a newer refresh', async outcome => {
+  let finish!: (response: Response) => void
+  const load = vi.fn<(skip: number) => Promise<Response>>()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValue(Response.json({ ok: true, value: graphCommits('new', 50) }))
+  await setupGraphPages(load)
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新提交图表"]')!.click())
+  await act(async () => finish(outcome === 'success'
+    ? Response.json({ ok: true, value: graphCommits('old', 50) })
+    : Response.json({ ok: false, error: { code: 'git-failed', message: 'stale failure' } }, { status: 409 })))
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(50)
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('new 0')
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+})
+
+it('ignores a stale append and its cleanup while a refreshed page is loading, and deduplicates appended hashes', async () => {
+  let finishOld!: (response: Response) => void
+  let finishNew!: (response: Response) => void
+  const load = vi.fn<(skip: number) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json({ ok: true, value: graphCommits('old', 50) }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve }))
+    .mockResolvedValueOnce(Response.json({ ok: true, value: graphCommits('new', 50) }))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finishNew = resolve }))
+    .mockResolvedValue(Response.json({ ok: true, value: [] }))
+  await setupGraphPages(load)
+  await act(async () => scrollGraph())
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新提交图表"]')!.click())
+  await act(async () => scrollGraph())
+  await act(async () => finishOld(Response.json({ ok: true, value: graphCommits('old', 50, 50) })))
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(50)
+  expect(document.querySelector('.dvw-graph-list')?.getAttribute('aria-busy')).toBe('true')
+  await act(async () => scrollGraph())
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 0, 50])
+  // A moving HEAD can cause overlap. Display it once, but advance by the queried page length.
+  await act(async () => finishNew(Response.json({ ok: true, value: graphCommits('new', 50, 49) })))
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(99)
+  expect(new Set(Array.from(document.querySelectorAll('.dvw-graph-subject'), node => node.textContent)).size).toBe(99)
+  await act(async () => scrollGraph())
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 0, 50, 100])
+})
+
+it('preserves the current page and retries the same offset after a pagination failure', async () => {
+  const load = vi.fn<(skip: number) => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json({ ok: true, value: graphCommits('history', 50) }))
+    .mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'git-failed', message: 'read failed' } }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, value: graphCommits('history', 3, 50) }))
+  await setupGraphPages(load)
+  await act(async () => scrollGraph())
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(50)
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="alertdialog"] footer button')!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('.dvw-graph-more')!.click())
+  expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(53)
+  expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 50])
 })
 
 it('stops generation and ignores a late response without changing the draft', async () => {

@@ -15,7 +15,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import type { HostContext } from './host/context.ts'
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm'
 import { commitCatalogFromDsh, firstSupportedCommitModel, generateCommitMessage, loadCommitModelCatalog, loadCommitProviderModels, normalizeCommitModelSelection, normalizeCommitPreferences, type CommitModelCatalog, type CommitModelSelection, type DshChatModelCatalog } from './shared/commit-message.ts'
-import { codiconAsset, createEntry, cwdFor, deleteEntry, fileIconAsset, gitAction, gitBlameLine, gitBlameRange, gitCommitContext, gitPreviewFile, gitStatus, listFiles, openWorkspaceFromPicker, pdfWorkerAsset, xlsxAsset, readDocument, projectSources, renameEntry, saveDocument, workspaceDownloadFile, replaceSearchResults, searchWorkspace, uploadFile, workspacePath, workspacePreviewFile } from './host/host.ts'
+import { codiconAsset, createEntry, cwdFor, deleteEntry, fileIconAsset, gitAction, gitBlameLine, gitBlameRange, gitCommitContext, gitPreviewFile, gitRepositories, gitStatus, existingWorkspaceFiles, listFiles, openWorkspaceFromPicker, pdfWorkerAsset, xlsxAsset, readDocument, projectSources, renameEntry, saveDocument, workspaceDownloadFile, replaceSearchResults, searchWorkspace, uploadFile, workspacePath, workspacePreviewFile } from './host/host.ts'
 import { readMonacoAsset } from './host/monacoAsset.ts'
 import { attachLanguageServerSocket, installLsp, lspStatuses, uninstallLsp } from './host/lsp.ts'
 import { createDebugBridge } from './host/debug.ts'
@@ -156,14 +156,21 @@ async function loadChatModelCatalog(
 // a later refresh sees saves, external Git commands, and other changes to the repository.
 const pendingGitStatuses = new Map<string, Promise<GitStatus>>()
 
-function readGitStatus(cwd: string): Promise<GitStatus> {
-  const pending = pendingGitStatuses.get(cwd)
+function readGitStatus(cwd: string, repository?: string): Promise<GitStatus> {
+  const key = `${cwd}\0${JSON.stringify(repository ?? null)}`
+  const pending = pendingGitStatuses.get(key)
   if (pending !== undefined) return pending
-  const request = gitStatus(cwd).finally(() => {
-    if (pendingGitStatuses.get(cwd) === request) pendingGitStatuses.delete(cwd)
+  const request = gitStatus(cwd, repository).finally(() => {
+    if (pendingGitStatuses.get(key) === request) pendingGitStatuses.delete(key)
   })
-  pendingGitStatuses.set(cwd, request)
+  pendingGitStatuses.set(key, request)
   return request
+}
+
+function invalidateGitStatus(cwd: string): void {
+  for (const key of pendingGitStatuses.keys()) {
+    if (key.startsWith(`${cwd}\0`)) pendingGitStatuses.delete(key)
+  }
 }
 
 /** Evidence marker: if the new client bundle runs, it opens the debug socket on mount. */
@@ -226,6 +233,7 @@ async function dispatch(ctx: HostContext, method: string, body: Record<string, u
         stringField(body, 'revision'),
       )
     case 'workspace': return { cwd, name: cwd.split(/[\\/]/).at(-1) || cwd }
+    case 'fs.existingFiles': return existingWorkspaceFiles(cwd, stringArrayField(body, 'paths'), signal)
     case 'fs.list': {
       const path = stringField(body, 'path')
       const remote = remoteFileRef(path)
@@ -344,15 +352,19 @@ async function dispatch(ctx: HostContext, method: string, body: Record<string, u
     case 'ssh.search': return sshSearchWorkspace(sessionId, stringField(body, 'connectionId'), body as unknown as SearchRequest, signal)
     case 'ssh.search.replace': return sshReplaceSearchResults(sessionId, stringField(body, 'connectionId'), body.files as SearchFileEdits[], signal)
     case 'ssh.git': return sshGit(sessionId, stringField(body, 'connectionId'), stringField(body, 'action'), typeof body.path === 'string' ? body.path : undefined, typeof body.value === 'string' ? body.value : undefined, signal)
-    case 'git.status': return readGitStatus(cwd)
+    case 'git.repositories': return gitRepositories(cwd, signal)
+    case 'git.status': {
+      const repository = body.repository === undefined ? undefined : stringField(body, 'repository')
+      return readGitStatus(cwd, repository)
+    }
     case 'git.blameRange': return gitBlameRange(cwd, body.source, body.startLine, body.endLine, signal)
     case 'git.blameLine': return gitBlameLine(cwd, body.source, body.line, signal)
     case 'git.action': {
-      pendingGitStatuses.delete(cwd)
+      invalidateGitStatus(cwd)
       try {
-        return await gitAction(cwd, stringField(body, 'action'), typeof body.path === 'string' ? body.path : undefined, typeof body.value === 'string' ? body.value : undefined)
+        return await gitAction(cwd, stringField(body, 'action'), typeof body.path === 'string' ? body.path : undefined, typeof body.value === 'string' ? body.value : undefined, body.repository, body.skip)
       } finally {
-        pendingGitStatuses.delete(cwd)
+        invalidateGitStatus(cwd)
       }
     }
     case 'editor.inlineCompletion': {
@@ -412,7 +424,7 @@ async function dispatch(ctx: HostContext, method: string, body: Record<string, u
       if (selected === undefined) {
         throw new WorkbenchError('model-unavailable', `所选模型“${selection.model}”当前不可用，请到设置重新选择。`, 409)
       }
-      const context = await gitCommitContext(cwd)
+      const context = await gitCommitContext(cwd, undefined, body.repository)
       const preferences = normalizeCommitPreferences(body.detail, body.language)
       try {
         return { message: await generateCommitMessage(llm, { provider: selected.provider, model: selected.model }, context, signal, preferences) }
@@ -605,7 +617,7 @@ export function apply(ctx: HostContext): void {
   }), 'dsh-vscode-workbench: SSH Office preview')
 
   ctx.effect(() => ctx.webServer.register({
-    kind:'prefix',path:'/dsh-vscode/file',handler:async(req,res)=>{if(!authorize(req,res,ctx.connection))return;try{const url=new URL(req.url??'/','http://dsh.local');const sessionId=url.searchParams.get('sessionId');const path=url.searchParams.get('path');const commit=url.searchParams.get('commit');if(sessionId===null||path===null)throw new WorkbenchError('bad-request','sessionId and path are required');const cwd=cwdFor(ctx,sessionId);if(commit===null){const asset=await workspacePreviewFile(cwd,path);res.writeHead(200,{'content-type':asset.type,'x-content-type-options':'nosniff','cache-control':'no-store'});res.end(await readFile(asset.path))}else{const asset=await gitPreviewFile(cwd,commit,path);res.writeHead(200,{'content-type':asset.type,'x-content-type-options':'nosniff','cache-control':'no-store'});res.end(asset.data)}}catch(error){sendError(res,error)}},
+    kind:'prefix',path:'/dsh-vscode/file',handler:async(req,res)=>{if(!authorize(req,res,ctx.connection))return;try{const url=new URL(req.url??'/','http://dsh.local');const sessionId=url.searchParams.get('sessionId');const path=url.searchParams.get('path');const commit=url.searchParams.get('commit');if(sessionId===null||path===null)throw new WorkbenchError('bad-request','sessionId and path are required');const cwd=cwdFor(ctx,sessionId);if(commit===null){const asset=await workspacePreviewFile(cwd,path);res.writeHead(200,{'content-type':asset.type,'x-content-type-options':'nosniff','cache-control':'no-store'});res.end(await readFile(asset.path))}else{const asset=await gitPreviewFile(cwd,commit,path,url.searchParams.get('repository')??undefined);res.writeHead(200,{'content-type':asset.type,'x-content-type-options':'nosniff','cache-control':'no-store'});res.end(asset.data)}}catch(error){sendError(res,error)}},
     auth: 'required',
   }), 'dsh-vscode-workbench: file preview')
 
@@ -653,7 +665,7 @@ export function apply(ctx: HostContext): void {
         const sessionId = url.searchParams.get('sessionId'); const path = url.searchParams.get('path'); const commit = url.searchParams.get('commit')
         if (sessionId === null || path === null) throw new WorkbenchError('bad-request', 'sessionId and path are required')
         const cwd = cwdFor(ctx, sessionId)
-        const pdf = commit === null ? await officePdf(cwd, path) : await officePdfBuffer((await gitPreviewFile(cwd, commit, path)).data, path)
+        const pdf = commit === null ? await officePdf(cwd, path) : await officePdfBuffer((await gitPreviewFile(cwd, commit, path, url.searchParams.get('repository') ?? undefined)).data, path)
         const info = await stat(pdf.path)
         res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': info.size, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' })
         createReadStream(pdf.path).on('error', error => res.destroy(error)).pipe(res)

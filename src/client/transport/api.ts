@@ -22,7 +22,7 @@ export function waitForDelay(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-const STARTUP_READS = new Set(['workspace', 'git.status', 'commit.models', 'fs.list', 'fs.read', 'project.sources', 'lsp.status', 'review.feed'])
+const STARTUP_READS = new Set(['workspace', 'git.status', 'git.repositories', 'commit.models', 'fs.list', 'fs.read', 'project.sources', 'lsp.status', 'review.feed'])
 
 export async function readApiResponse<T>(response: Response, method: string, retryable = false): Promise<T> {
   let answer: { ok?: boolean; value?: T; error?: { code?: string; message?: string } } | null

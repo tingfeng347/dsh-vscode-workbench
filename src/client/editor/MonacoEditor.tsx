@@ -691,21 +691,33 @@ export function MonacoEditor(props: { uri: string; value: string; viewScope?: st
       keep.textContent = '允许'
       keep.disabled = review?.busy === true
       keep.title = '允许这一处 AI 修改 (Alt+Y)'
-      keep.addEventListener('click', () => latest.current.review?.onKeep(change.id))
+      keep.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        latest.current.review?.onKeep(change.id)
+      })
       const reject = document.createElement('button')
       reject.type = 'button'
       reject.dataset.action = 'reject'
       reject.textContent = '拒绝'
       reject.disabled = review?.busy === true || change.conflict !== undefined || review?.rejectDisabled === true
       reject.title = reject.disabled ? (change.conflict ?? '当前无法撤销') : '拒绝这一处 AI 修改 (Alt+N)'
-      reject.addEventListener('click', () => latest.current.review?.onReject(change.id))
+      reject.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        latest.current.review?.onReject(change.id)
+      })
       const ask = document.createElement('button')
       ask.type = 'button'
       ask.dataset.action = 'ask'
       ask.disabled = review?.busy === true
       ask.title = '让 DSH 修复或优化此文件'
       ask.innerHTML = '<span class="codicon codicon-sparkle"></span>询问 AI'
-      ask.addEventListener('click', () => latest.current.review?.onAsk?.(change))
+      ask.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        latest.current.review?.onAsk?.(change)
+      })
       actions.append(label, keep, reject, ask)
       return actions
     }

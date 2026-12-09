@@ -253,8 +253,10 @@ it('paints AI additions and removed blocks with block-level keep and reject cont
   expect(actionWidget.hasAttribute('data-conflict')).toBe(false)
   const editorHost = document.createElement('div')
   const editorGesture = vi.fn()
+  const editorClick = vi.fn()
   editorHost.addEventListener('pointerdown', editorGesture)
   editorHost.addEventListener('mousedown', editorGesture)
+  editorHost.addEventListener('click', editorClick)
   editorHost.append(actionWidget)
   actionWidget.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
   actionWidget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
@@ -263,6 +265,7 @@ it('paints AI additions and removed blocks with block-level keep and reject cont
   await act(async () => buttons[1]!.click())
   await act(async () => buttons[2]!.click())
 
+  expect(editorClick).not.toHaveBeenCalled()
   expect(onFocus).toHaveBeenCalledWith('8:0')
   expect(onKeep).toHaveBeenCalledWith('8:0')
   expect(onReject).toHaveBeenCalledWith('8:0')

@@ -358,7 +358,7 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-changes .dvw-git,.dvw-scm-panes .dvw-graph-list{min-height:0;overflow:auto;overscroll-behavior:contain}
 .dvw-scm-panes .dvw-group-head{flex:none}
 .dvw-scm-panes .dvw-group-head:is(:hover,:focus-within),
-:is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:var(--dvw-hover)}
+:is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}
 .dvw-scm-panes .dvw-group-toggle:hover,.dvw-ssh-section-head .dvw-group-toggle:hover{background:transparent}
 .dvw-scm-panes[data-stacked=true],.dvw-scm-panes[data-stacked=true]>section{flex:none}
 .codicon-repo:before{content:"\ea62"}

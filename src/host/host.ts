@@ -490,7 +490,7 @@ export async function replaceSearchResults(cwd: string, files: SearchFileEdits[]
 async function gitRoot(cwd: string): Promise<string> {
   const result = await run('git', ['rev-parse', '--show-toplevel'], cwd)
   if (result.code !== 0) throw new WorkbenchError('not-repository', 'current workspace is not inside a Git repository', 404)
-  return result.stdout.replace(/\r?\n$/, '')
+  return realpath(result.stdout.replace(/\r?\n$/, ''))
 }
 
 async function optionalGitRoot(cwd: string): Promise<string | undefined> {
@@ -528,7 +528,13 @@ export async function gitRepositories(cwd: string, signal?: AbortSignal): Promis
   }
   nested.sort((a, b) => a.path.localeCompare(b.path))
   if (primary !== undefined) nested.unshift({ path: relativePath(workspace, primary) || '.', name: basename(primary) })
-  return nested
+  const seen = new Set<string>()
+  return nested.filter(repository => {
+    const key = process.platform === 'win32' ? repository.path.toLowerCase() : repository.path
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 /** Pin actions to the selected worktree, including when its .git marker has been removed. */

@@ -13,6 +13,9 @@ export interface SearchRequest { query: string; caseSensitive?: boolean; wholeWo
 export interface GitChange { path: string; originalPath?: string; index: string; worktree: string; staged: boolean; untracked: boolean; conflicted?: boolean }
 /** One local branch and the linked worktree that has it checked out. */
 export interface GitBranch { name: string; worktree?: string }
+/** A Git worktree identified by its root relative to the session workspace. */
+export interface GitRepository { path: string; name: string }
+export interface GitCommitPreview { commit: string; path: string; repository?: string }
 /** Local repository state. */
 export interface GitStatus { repository: string; branch: string; ahead: number; behind: number; changes: GitChange[]; operation?: 'merge' | 'rebase' | 'cherry-pick' | 'revert' }
 export interface GitConflictVersions { path: string; revision: string; base?: string; ours?: string; theirs?: string; document?: FileDocument }
@@ -23,8 +26,8 @@ export interface GitCommit { hash: string; parents: string[]; author: string; da
 export interface GitCommitSummary { files: number; added: number; removed: number; url?: string }
 export interface GitCommitFile { path: string; previousPath?: string; status: string }
 export type GitBlameSource =
-  | { kind: 'commit'; path: string; revision: string }
-  | { kind: 'index' | 'worktree'; path: string; revision?: string; historyPath?: string; digest: string }
+  | { kind: 'commit'; path: string; revision: string; repository?: string }
+  | { kind: 'index' | 'worktree'; path: string; revision?: string; historyPath?: string; digest: string; repository?: string }
   | { kind: 'document'; path: string; revision: string }
   | { kind: 'untracked' }
 export type GitLineBlame =

@@ -177,7 +177,8 @@ export function connectGitSplit(
       mark.setAttribute('aria-hidden', 'true')
       button.append(mark)
       button.addEventListener('click', event => {
-        event.stopPropagation()
+        event.preventDefault()
+        event.stopImmediatePropagation()
         const current = reviewActions()
         if (current === undefined) return
         const side = plot.kind === 'deleted' ? 0 : 1

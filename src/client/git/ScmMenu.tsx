@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { GitChange } from '../../shared/types.ts'
 import { Icon } from '../ui/Icon.tsx'
+import { FileIcon } from '../workspace/FileIcon.tsx'
 
 export interface ScmCommand {
   label: string
@@ -9,6 +10,8 @@ export interface ScmCommand {
   disabled?: boolean
   divider?: boolean
 }
+
+export type GitChangesView = 'list' | 'tree'
 
 export function ScmMenu({ commands }: { commands: ScmCommand[] }) {
   const [open, setOpen] = useState(false)
@@ -87,6 +90,14 @@ export function ScmMenu({ commands }: { commands: ScmCommand[] }) {
 
 interface ChangeFolder { folders: Map<string, ChangeFolder>; files: GitChange[] }
 
+function ChangeFolderRow({ name, children }: { name: string; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(true)
+  return <details className="dvw-change-folder" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary><Icon name={expanded ? 'chevron-down' : 'chevron-right'} className="dvw-chevron"/><FileIcon name={name} directory expanded={expanded}/><span>{name}</span></summary>
+    {children}
+  </details>
+}
+
 export function ChangeList({ files, tree, sort, renderFile }: { files: GitChange[]; tree: boolean; sort: 'path' | 'name' | 'status'; renderFile(file: GitChange): ReactNode }) {
   const ordered = [...files].sort((a, b) => {
     const key = (file: GitChange) => sort === 'name' ? file.path.split('/').at(-1)! : sort === 'status' ? file.worktree + file.index : file.path
@@ -104,7 +115,7 @@ export function ChangeList({ files, tree, sort, renderFile }: { files: GitChange
   }
   function render(folder: ChangeFolder): ReactNode {
     return <>{Array.from(folder.folders, ([name, child]) =>
-      <details className="dvw-change-folder" open key={name}><summary><Icon name="folder"/> {name}</summary>{render(child)}</details>)}{folder.files.map(renderFile)}</>
+      <ChangeFolderRow name={name} key={name}>{render(child)}</ChangeFolderRow>)}{folder.files.map(renderFile)}</>
   }
   return <>{render(root)}</>
 }

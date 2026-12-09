@@ -1,13 +1,14 @@
 import { navigationScrollBehavior, scrollNavigationLeft } from '../ui/navigationScroll.ts'
 import { copyText } from '../ui/clipboard.ts'
 import { CommitHover } from '../git/CommitHover.tsx'
-import { ChangeList, ScmMenu, type ScmCommand } from '../git/ScmMenu.tsx'
+import { ChangeList, ScmMenu, type GitChangesView, type ScmCommand } from '../git/ScmMenu.tsx'
 import { GitTools, type GitToolsSelection } from '../git/GitTools.tsx'
+import { GIT_LOG_PAGE_SIZE } from '../../shared/git.ts'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, DragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { CancellationToken, languages, Uri } from 'monaco-editor'
-import type { FileDocument, FileEntry, GitBranch, GitChange, GitCommit, GitCommitFile, GitDiff, GitStatus } from '../../shared/types.ts'
+import type { FileDocument, FileEntry, GitBlameSource, GitBranch, GitChange, GitCommit, GitCommitFile, GitCommitPreview, GitDiff, GitRepository, GitStatus } from '../../shared/types.ts'
 import { ApiError, api, readApiResponse } from '../transport/api.ts'
 import { AiReviewController, latestReviewFollowChange, locateReviewChange, type AiReviewSnapshot, type ReviewChange, type ReviewMode } from '../editor/aiReview.ts'
 import type { VscodeWorkbench, WorkbenchColorScheme, WorkbenchTheme, WorkbenchView } from './service.ts'
@@ -180,7 +181,7 @@ export { resizedPanelWidth } from './PanelResizer.tsx'
 
 const SCM_SPLIT_KEY = 'dvw:scm-changes-fraction'
 
-function ScmPanes({ split, children: [changes, graph] }: { split: boolean; children: [ReactNode, ReactNode] }) {
+function ScmPanes({ split, stacked, children: [changes, graph] }: { split: boolean; stacked?: boolean; children: [ReactNode, ReactNode] }) {
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   const [fraction, setFraction] = useState(() => {
@@ -206,7 +207,7 @@ function ScmPanes({ split, children: [changes, graph] }: { split: boolean; child
     try { localStorage.setItem(SCM_SPLIT_KEY, String(next)) } catch { /* Browser privacy settings may deny storage. */ }
   }
 
-  return <div ref={ref} className="dvw-scm-panes" data-split={split} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
+  return <div ref={ref} className="dvw-scm-panes" data-split={split} data-stacked={stacked || undefined} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
     {changes}
     {split && height > 0 && <PanelResizer className="dvw-scm-resizer" label="拖动调整更改和图表的高度" orientation="horizontal"
       size={changesHeight} min={min} max={max} defaultSize={resizedPanelWidth(height / 2, 0, 0, 1, min, max)} direction={1} onResize={resize}/>}
@@ -927,7 +928,7 @@ function GraphContinuation({row}:{row:GraphRow}) {
   return <svg className="dvw-graph-continuation" width={width} height="100%" viewBox={`0 0 ${width} 100`} preserveAspectRatio="none" aria-hidden="true">{row.after.map((track,lane)=><line className="dvw-graph-line" key={lane} x1={graphX(lane)} y1="0" x2={graphX(lane)} y2="100" style={{stroke:graphColor(track.color)}}/>)}</svg>
 }
 
-export function CommitGraph({ sessionId, commits, expanded, files, onToggle, onOpenFile }: { sessionId?: string; commits: GitCommit[]; expanded?: string; files: Map<string,GitCommitFile[]>; onToggle(commit:GitCommit):void; onOpenFile(commit:GitCommit,file:GitCommitFile):void }) {
+export function CommitGraph({ sessionId, repository, commits, expanded, files, onToggle, onOpenFile, hasMore, loading, onLoadMore }: { sessionId?: string; repository?: string; commits: GitCommit[]; expanded?: string; files: Map<string,GitCommitFile[]>; onToggle(commit:GitCommit):void; onOpenFile(commit:GitCommit,file:GitCommitFile):void; hasMore?: boolean; loading?: boolean; onLoadMore?():void }) {
   const [hover, setHover] = useState<{ hash: string; anchor: HTMLElement }>()
   const timer = useRef<ReturnType<typeof setTimeout>>()
   const cancelTimer = () => clearTimeout(timer.current)
@@ -942,27 +943,87 @@ export function CommitGraph({ sessionId, commits, expanded, files, onToggle, onO
     window.addEventListener('scroll', scroll, true)
     return () => { cancelTimer(); window.removeEventListener('scroll', scroll, true) }
   }, [])
-  return <div className="dvw-graph-list">{graphRows(commits).map(row => {
+  return <div className="dvw-graph-list" aria-busy={loading || undefined} onScroll={event=>{
+    const list = event.currentTarget
+    if (hasMore && !loading && list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight <= GRAPH_HEIGHT * 4) onLoadMore?.()
+  }}>{graphRows(commits).map(row => {
     const opened=expanded===row.commit.hash
     const changedFiles = opened ? files.get(row.commit.hash) : undefined
     return <div className="dvw-graph-entry" data-expanded={opened} key={row.commit.hash}>
       <button className="dvw-graph-row" style={{height:GRAPH_HEIGHT}} aria-expanded={opened} onMouseEnter={e=>enter(row.commit.hash,e.currentTarget)} onFocus={e=>enter(row.commit.hash,e.currentTarget)} onBlur={leave} onMouseLeave={leave} onKeyDown={e=>{if(e.key==='Escape')closeHover()}} onClick={()=>{closeHover();onToggle(row.commit)}}><GraphTracks row={row}/><span className="dvw-graph-copy"><span className="dvw-graph-subject">{row.commit.subject}</span></span><Icon name={opened?'chevron-down':'chevron-right'}/></button>
-      {hover?.hash===row.commit.hash && <CommitHover key={row.commit.hash} sessionId={sessionId} commit={row.commit} anchor={hover.anchor} onEnter={cancelTimer} onLeave={leave} onClose={closeHover} onCopy={()=>void copyText(row.commit.hash)}/>}
+      {hover?.hash===row.commit.hash && <CommitHover key={row.commit.hash} sessionId={sessionId} repository={repository} commit={row.commit} anchor={hover.anchor} onEnter={cancelTimer} onLeave={leave} onClose={closeHover} onCopy={()=>void copyText(row.commit.hash)}/>}
       {changedFiles && changedFiles.length > 0 && <div className="dvw-commit-files" style={{paddingLeft:graphWidth(row)+7}}><GraphContinuation row={row}/><div className="dvw-commit-file-list">{changedFiles.map(file=><button className="dvw-commit-file" key={`${file.status}:${file.path}`} onClick={()=>onOpenFile(row.commit,file)}><FileIcon name={file.path.split('/').at(-1) ?? file.path} className="dvw-file-icon"/><span className="dvw-commit-file-name">{file.path.split('/').at(-1)}</span><span className="dvw-commit-file-dir">{file.path.split('/').slice(0,-1).join('/')}</span><span className="dvw-badge">{file.status}</span></button>)}</div></div>}
     </div>
-  })}</div>
+  })}{loading ? <div className="dvw-graph-loading" role="status">正在加载提交…</div> : hasMore && <button className="dvw-graph-more" onClick={onLoadMore}>加载更多提交</button>}</div>
 }
 
 function GitGroupHeader({ title, count, expanded, onToggle, children }: { title: string; count?: number; expanded: boolean; onToggle(): void; children?: ReactNode }) {
   return <div className="dvw-group-head"><button className="dvw-group-toggle" aria-expanded={expanded} onClick={onToggle}><Icon name={expanded?'chevron-down':'chevron-right'}/><span>{title}</span></button>{children}{count!==undefined&&<span className="dvw-count">{count}</span>}</div>
 }
 
-function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionId: string; preferences: CommitMessagePreferences; model?: CommitModelSelection; modelConfigured: boolean; modelAvailable: boolean; modelHint: string; onOpenFile(path: string): void; onDiff(key:string, diff:GitDiff|undefined, title?:string, sourcePath?:string, preview?:{commit:string;path:string}): void }) {
-  const [status, setStatus] = useState<GitStatus>(); const [commits,setCommits]=useState<GitCommit[]>([]); const [message, setMessage] = useState(''); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:true});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
+interface GitPanelProps {
+  visible: boolean
+  statusSlot: HTMLElement | null
+  sessionId: string
+  cwd?: string
+  preferences: CommitMessagePreferences
+  changesView: GitChangesView
+  setChangesView(value: GitChangesView): void
+  model?: CommitModelSelection
+  modelConfigured: boolean
+  modelAvailable: boolean
+  modelHint: string
+  onOpenFile(path: string): void
+  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: GitCommitPreview): void
+}
+
+function Git(props: GitPanelProps & {
+  repository?: GitRepository
+  multipleRepositories?: boolean
+  section?: 'all' | 'changes' | 'graph'
+  graphRepositories?: GitRepository[]
+  onSelectGraphRepository?(path: string): void
+  message: string
+  updateMessage(update: (previous: string) => string): void
+  onDiscover(): Promise<void>
+}) {
+  const { sessionId, repository } = props
+  const repositoryPath = repository?.path
+  const section = props.section ?? 'all'
+  const changesVisible = section !== 'graph'
+  const graphVisible = section !== 'changes'
+  const scope = { sessionId, repository: repositoryPath }
+  const { message, updateMessage } = props
+  const setMessage = (text: string) => updateMessage(() => text)
+  const clearSubmittedMessage = (submitted: string) => updateMessage(current => current.trim() === submitted ? '' : current)
+  const [status, setStatus] = useState<GitStatus>()
+  const workspacePathFor = (path: string) => {
+    if (!repositoryPath || repositoryPath === '.') return path
+    if (repositoryPath === '..' || repositoryPath.startsWith('../')) {
+      return relativeToWorkspace(props.cwd, `${status?.repository}/${path}`)
+    }
+    return `${repositoryPath}/${path}`
+  }
+  const showDiff: GitPanelProps['onDiff'] = (key, diff, title, sourcePath, preview) => {
+    const scopedKey = repositoryPath && repositoryPath !== '.'
+      ? (key.startsWith('commit:') ? 'commit:' : '') + JSON.stringify([repositoryPath, key])
+      : key
+    if (diff?.blame !== undefined && repositoryPath !== undefined) {
+      const scopedBlame = (source?: GitBlameSource) => source?.kind === 'commit' || source?.kind === 'index' || source?.kind === 'worktree'
+        ? { ...source, repository: repositoryPath } : source
+      diff = { ...diff, blame: {
+        original: scopedBlame(diff.blame.original),
+        modified: scopedBlame(diff.blame.modified),
+      } }
+    }
+    props.onDiff(scopedKey, diff, title, sourcePath && workspacePathFor(sourcePath), preview && { ...preview, repository: repositoryPath })
+  }
+  const [commits,setCommits]=useState<GitCommit[]>([]); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:section==='graph'||!props.multipleRepositories});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
+  const [branchMenuLocation, setBranchMenuLocation] = useState<'panel' | 'status'>('panel')
   const generation = useRef<AbortController>()
   useEffect(() => () => generation.current?.abort(), [])
   const [repositoryExpanded, setRepositoryExpanded] = useState(true)
-  const [tree, setTree] = useState(() => localStorage.getItem('dvw:git-tree') === 'true')
+  const tree = props.changesView === 'tree'
   const [sort, setSort] = useState<'path'|'name'|'status'>(() => {
     const saved = localStorage.getItem('dvw:git-sort')
     return saved === 'status' || saved === 'name' ? saved : 'path'
@@ -979,16 +1040,25 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     setToolsOpen(true)
   }
   const refreshVersion = useRef(0)
+  const commitPaging = useRef({ skip: 0, hasMore: false, loading: false })
+  const [hasMoreCommits, setHasMoreCommits] = useState(false)
+  const [loadingCommits, setLoadingCommits] = useState(false)
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current
+    // Refresh owns the next first page; any older append must now be ignored.
+    commitPaging.current = { skip: 0, hasMore: false, loading: true }
+    setHasMoreCommits(false)
+    setLoadingCommits(props.visible)
     try {
       const [nextStatus, nextCommits] = await Promise.all([
-        api<GitStatus>('git.status',{sessionId:props.sessionId}),
-        props.visible ? api<GitCommit[]>('git.action',{sessionId:props.sessionId,action:'log'}) : Promise.resolve([]),
+        api<GitStatus>('git.status',{sessionId, repository:repositoryPath}),
+        props.visible && graphVisible ? api<GitCommit[]>('git.action',{sessionId, repository:repositoryPath,action:'log',skip:0}) : Promise.resolve([]),
       ])
       if (version === refreshVersion.current) {
         setStatus(nextStatus)
         setCommits(nextCommits)
+        commitPaging.current = { skip: nextCommits.length, hasMore: nextCommits.length === GIT_LOG_PAGE_SIZE, loading: false }
+        setHasMoreCommits(commitPaging.current.hasMore)
       }
     } catch (error) {
       if (version !== refreshVersion.current) return
@@ -998,20 +1068,55 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
       } else {
         setActionError(gitActionErrorNotice('refresh', error))
       }
+    } finally {
+      if (version === refreshVersion.current) {
+        commitPaging.current.loading = false
+        setLoadingCommits(false)
+      }
     }
-  }, [props.sessionId, props.visible])
+  }, [sessionId, repositoryPath, props.visible, graphVisible])
+  const loadMoreCommits = async () => {
+    const page = commitPaging.current
+    if (!props.visible || !graphVisible || page.loading || !page.hasMore) return
+    const version = refreshVersion.current
+    page.loading = true
+    setLoadingCommits(true)
+    try {
+      const rows = await api<GitCommit[]>('git.action', { sessionId, repository: repositoryPath, action: 'log', skip: page.skip })
+      if (version !== refreshVersion.current) return
+      setCommits(current => {
+        if (version !== refreshVersion.current) return current
+        const seen = new Set(current.map(commit => commit.hash))
+        return [...current, ...rows.filter(commit => {
+          if (seen.has(commit.hash)) return false
+          seen.add(commit.hash)
+          return true
+        })]
+      })
+      page.skip += rows.length
+      page.hasMore = rows.length === GIT_LOG_PAGE_SIZE
+      setHasMoreCommits(page.hasMore)
+    } catch (error) {
+      if (version === refreshVersion.current) setActionError(gitActionErrorNotice('refresh', error))
+    } finally {
+      if (version === refreshVersion.current) {
+        page.loading = false
+        setLoadingCommits(false)
+      }
+    }
+  }
   const refreshDebounced = useDebouncedCallback(refresh, 500)
   useEffect(()=>{void refresh();return()=>{refreshVersion.current++}},[refresh])
   useEffect(()=>{const fn=()=>refreshDebounced();window.addEventListener('dvw-files-changed',fn);return()=>window.removeEventListener('dvw-files-changed',fn)},[refreshDebounced])
-  const action = async (name: string, path?: string, value?: string) => { setBusy(true);setActionError(undefined);try { const result = await api<GitStatus | GitDiff>('git.action',{sessionId:props.sessionId,action:name,path,value}); if(name==='diff'&&'diff'in result){const key=path??'';props.onDiff(value==='staged'?`staged:${key}`:key,result,key.split('/').at(-1)??key,key)} else {setStatus(result as GitStatus);await refresh();window.dispatchEvent(new Event('dvw-files-changed'))} return true } catch(error){setActionError(gitActionErrorNotice(name,error,changed.length>0));return false}finally{setBusy(false)} }
+  const action = async (name: string, path?: string, value?: string) => { setBusy(true);setActionError(undefined);try { const result = await api<GitStatus | GitDiff>('git.action',{...scope,action:name,path,value}); if(name==='diff'&&'diff'in result){const key=path??'';showDiff(value==='staged'?`staged:${key}`:key,result,key.split('/').at(-1)??key,key)} else {setStatus(result as GitStatus);await refresh();if(name==='clone')await props.onDiscover();window.dispatchEvent(new Event('dvw-files-changed'))} return true } catch(error){setActionError(gitActionErrorNotice(name,error,changed.length>0));return false}finally{setBusy(false)} }
   useEffect(()=>{if(!branchMenu)return;const close=()=>setBranchMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[branchMenu])
   useEffect(()=>{if(!commitMenu)return;const close=()=>setCommitMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[commitMenu])
   useEffect(()=>{if(actionError===undefined)return;const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setActionError(undefined)};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape)},[actionError])
-  const openBranchMenu=async()=>{if(branchMenu){setBranchMenu(false);return}setBusy(true);setActionError(undefined);try{setBranches(await api<GitBranch[]>('git.action',{sessionId:props.sessionId,action:'branch.list'}));setBranchMenu(true)}catch(error){setActionError(gitActionErrorNotice('branch.list',error))}finally{setBusy(false)}}
-  const switchBranch=async(name:string)=>{if(name===status?.branch){setBranchMenu(false);return}setBusy(true);try{setStatus(await api<GitStatus>('git.action',{sessionId:props.sessionId,action:'branch.switch',value:name}));setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
-  const createBranch=async()=>{const name=newBranch.trim();if(name==='')return;setBusy(true);try{setStatus(await api<GitStatus>('git.action',{sessionId:props.sessionId,action:'branch.create',value:name}));setNewBranch('');setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
-  const toggleCommit=async(commit:GitCommit)=>{if(expandedCommit===commit.hash){setExpandedCommit(undefined);return}setExpandedCommit(commit.hash);if(commitFileMap.has(commit.hash))return;setBusy(true);setActionError(undefined);try{const files=await api<GitCommitFile[]>('git.action',{sessionId:props.sessionId,action:'commit.files',value:commit.hash});setCommitFileMap(current=>new Map(current).set(commit.hash,files))}catch(error){setActionError(gitActionErrorNotice('commit.files',error))}finally{setBusy(false)}}
-  const openCommitFile=async(commit:GitCommit,file:GitCommitFile)=>{const title=file.path.split('/').at(-1)??file.path;if(isPreviewDocumentPath(file.path)){props.onDiff(`commit:${commit.hash}:${file.path}`,undefined,title,file.path,{commit:commit.hash,path:file.path});return}setBusy(true);setActionError(undefined);try{const result=await api<GitDiff>('git.action',{sessionId:props.sessionId,action:'commit.file.diff',path:file.path,value:commit.hash});props.onDiff(`commit:${commit.hash}:${file.path}`,result,title,file.path)}catch(error){setActionError(gitActionErrorNotice('commit.file.diff',error))}finally{setBusy(false)}}
+  const openBranchMenu=async(location:'panel'|'status'='panel')=>{if(branchMenu&&branchMenuLocation===location){setBranchMenu(false);return}setBranchMenuLocation(location);setBusy(true);setActionError(undefined);try{setBranches(await api<GitBranch[]>('git.action',{...scope,action:'branch.list'}));setBranchMenu(true)}catch(error){setActionError(gitActionErrorNotice('branch.list',error))}finally{setBusy(false)}}
+  const switchBranch=async(name:string)=>{if(name===status?.branch){setBranchMenu(false);return}setBusy(true);try{setStatus(await api<GitStatus>('git.action',{...scope,action:'branch.switch',value:name}));setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
+  const createBranch=async()=>{const name=newBranch.trim();if(name==='')return;setBusy(true);try{setStatus(await api<GitStatus>('git.action',{...scope,action:'branch.create',value:name}));setNewBranch('');setBranchMenu(false);refresh()}catch(error){setBranchError(branchErrorMessage(error))}finally{setBusy(false)}}
+  const toggleCommit=async(commit:GitCommit)=>{if(expandedCommit===commit.hash){setExpandedCommit(undefined);return}setExpandedCommit(commit.hash);if(commitFileMap.has(commit.hash))return;setBusy(true);setActionError(undefined);try{const files=await api<GitCommitFile[]>('git.action',{...scope,action:'commit.files',value:commit.hash});setCommitFileMap(current=>new Map(current).set(commit.hash,files))}catch(error){setActionError(gitActionErrorNotice('commit.files',error))}finally{setBusy(false)}}
+  const openCommitFile=async(commit:GitCommit,file:GitCommitFile)=>{const title=file.path.split('/').at(-1)??file.path;if(isPreviewDocumentPath(file.path)){showDiff(`commit:${commit.hash}:${file.path}`,undefined,title,file.path,{commit:commit.hash,path:file.path});return}setBusy(true);setActionError(undefined);try{const result=await api<GitDiff>('git.action',{...scope,action:'commit.file.diff',path:file.path,value:commit.hash});showDiff(`commit:${commit.hash}:${file.path}`,result,title,file.path)}catch(error){setActionError(gitActionErrorNotice('commit.file.diff',error))}finally{setBusy(false)}}
   const generateMessage = async () => {
     if (generation.current) {
       generation.current.abort()
@@ -1026,7 +1131,7 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     setActionError(undefined)
     try {
       const selection = props.modelConfigured ? {provider:props.model.provider, model:props.model.model} : {}
-      const result = await api<{message:string}>('git.commitMessage', {sessionId:props.sessionId, ...selection, ...props.preferences}, controller.signal)
+      const result = await api<{message:string}>('git.commitMessage', {...scope, ...selection, ...props.preferences}, controller.signal)
       if (!controller.signal.aborted) setMessage(result.message)
     } catch (error) {
       if (!controller.signal.aborted) setActionError(gitActionErrorNotice('commitMessage', error))
@@ -1041,7 +1146,7 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     if(value==='')return false
     if(name==='commit'&&staged.length===0){setActionError(noStagedCommitNotice(changed.length>0));return false}
     const complete=await action(name,undefined,value)
-    if(complete)setMessage('')
+    if(complete)clearSubmittedMessage(value)
     return complete
   }
   const commitThen=async(next:'push'|'sync')=>{setCommitMenu(false);if(await commitChanges())await action(next)}
@@ -1050,14 +1155,14 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     if(value==='')return
     setActionError(undefined)
     if(!await action('stage.all'))return
-    if(await action('commit',undefined,value))setMessage('')
+    if(await action('commit',undefined,value))clearSubmittedMessage(value)
   }
   const renderChange=(change:GitStatus['changes'][number],group:'staged'|'worktree')=><div className="dvw-change" key={`${group}:${change.path}`} onClick={()=>void action('diff',change.path,change.untracked?'untracked':group)}><FileIcon name={change.path.split('/').at(-1) ?? change.path}/><span className="dvw-change-path" title={change.path}>{change.path.split('/').at(-1)}{!tree&&<small>{change.path.split('/').slice(0,-1).join('/')}</small>}</span><button className="dvw-icon" title="文件历史与逐行归属" onClick={event=>{event.stopPropagation();openTools({path:change.path})}}><Icon name="history"/></button><button className="dvw-icon" title={group==='staged'?'取消暂存':'暂存更改'} onClick={event=>{event.stopPropagation();void action(group==='staged'?'unstage':'stage',change.path)}}><Icon name={group==='staged'?'remove':'add'}/></button>{group==='worktree'&&<button className="dvw-icon" title="放弃更改" onClick={event=>{event.stopPropagation();if(confirm(`放弃 ${change.path} 的更改？此操作无法撤销。`))void action('discard',change.path,change.untracked?'untracked':undefined)}}><Icon name="discard"/></button>}<span className="dvw-badge">{change.untracked?'U':group==='staged'?change.index:change.worktree}</span></div>
   const branchPicker = status && branchMenu && <div className="dvw-branch-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><div className="dvw-branch-current">当前分支：{status.branch}</div><div className="dvw-branch-list">{branches.map(branch=><button key={branch.name} role="menuitem" data-active={branch.name===status.branch} disabled={busy||branch.worktree!==undefined} title={branch.worktree!==undefined?`已在工作树 ${branch.worktree} 中检出`:undefined} onClick={()=>void switchBranch(branch.name)}><Icon name={branch.name===status.branch?'check':'git-branch'}/><span>{branch.name}</span>{branch.worktree!==undefined&&<span className="dvw-branch-worktree">工作树</span>}</button>)}</div><div className="dvw-branch-create"><input className="dvw-input" value={newBranch} placeholder="新分支名称" onChange={event=>setNewBranch(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();void createBranch()}}}/><button className="dvw-icon dvw-branch-create-button" title="创建并切换分支" disabled={busy||!newBranch.trim()} onClick={()=>void createBranch()}><Icon name="add"/></button></div></div>
   const remote = () => openTools({view:'remote'})
   const discardAll = () => { if (confirm('放弃所有已跟踪和未跟踪的更改？此操作无法撤销。')) void action('discard.all') }
   const commands: ScmCommand[] = [
-    { label: tree ? '以列表形式查看' : '以树形式查看', run: () => { setTree(!tree); localStorage.setItem('dvw:git-tree',String(!tree)) } },
+    { label: tree ? '以列表形式查看' : '以树形式查看', run: () => props.setChangesView(tree ? 'list' : 'tree') },
     { label: '查看和排序', children: ([['path','路径'],['name','名称'],['status','状态']] as const).map(([key,label]) => ({label:(sort===key?'✓ ':'')+label, run:()=>{setSort(key);localStorage.setItem('dvw:git-sort',key)}})) },
     { label:'拉取', divider:true, run:()=>void action('pull') }, { label:'推送', run:()=>void action('push') },
     { label:'克隆…', run:()=>setCloneOpen(true) },
@@ -1069,43 +1174,48 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
     { label:'远程', children:[{label:'抓取所有远端',run:()=>void action('fetch')},{label:'同步与分支…',run:remote}] },
     { label:'存储', run:()=>openTools({view:'stash'}) }, { label:'标记', children:[
       {label:'创建标记…',run:()=>setCreatingTag(true)},
-      {label:'列出标记',run:()=>{void api<string[]>('git.action',{sessionId:props.sessionId,action:'refs'}).then(refs=>setGitOutput(refs.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10)).join('\n')||'没有标记')).catch(error=>setActionError(gitActionErrorNotice('refs',error))) }}
+      {label:'列出标记',run:()=>{void api<string[]>('git.action',{...scope,action:'refs'}).then(refs=>setGitOutput(refs.filter(ref=>ref.startsWith('refs/tags/')).map(ref=>ref.slice(10)).join('\n')||'没有标记')).catch(error=>setActionError(gitActionErrorNotice('refs',error))) }}
     ] },
-    { label:'显示 Git 输出', divider:true, run:()=>{void api<string>('git.action',{sessionId:props.sessionId,action:'output'}).then(setGitOutput).catch(error=>setActionError(gitActionErrorNotice('output',error)))} },
+    { label:'显示 Git 输出', divider:true, run:()=>{void api<string>('git.action',{...scope,action:'output'}).then(setGitOutput).catch(error=>setActionError(gitActionErrorNotice('output',error)))} },
     { label:'打开提交消息编辑器',run:()=>setEditingMessage(true) },
     { label:'Git 工具',run:()=>openTools() },
   ]
+  const changesPane = !changesVisible || status === undefined ? null : <section className="dvw-scm-changes" data-expanded={repositoryExpanded}>
+    <div className="dvw-scm-head">
+      <button className="dvw-group-toggle" aria-expanded={repositoryExpanded} title={props.multipleRepositories?`${repository?.name} (${repositoryPath})`:repository?.name} onClick={()=>setRepositoryExpanded(!repositoryExpanded)}><Icon name={repositoryExpanded?'chevron-down':'chevron-right'}/>{props.multipleRepositories&&<Icon name="repo"/>}<span className="dvw-scm-repository-name">{props.multipleRepositories?repository?.name:'提交'}</span></button>
+      {props.multipleRepositories&&<button className="dvw-icon" title={`切换分支（${status?.branch}）`} aria-label={`${repository?.name}：切换分支，当前 ${status?.branch}`} aria-haspopup="menu" aria-expanded={branchMenu&&branchMenuLocation==='panel'} disabled={busy} onClick={()=>void openBranchMenu()}><Icon name="git-branch"/></button>}
+      <button className="dvw-icon" title="提交" disabled={busy||!message.trim()} onClick={()=>void commitChanges()}><Icon name="check"/></button>
+      <button className="dvw-icon" title="刷新" disabled={busy} onClick={refresh}><Icon name="refresh"/></button>
+      <button className="dvw-icon" title="Git 工具" onClick={()=>openTools()}><Icon name="tools"/></button>
+      <button className="dvw-icon" title="提交历史" onClick={()=>openTools({view:'history'})}><Icon name="history"/></button>
+      <button className="dvw-icon" title="编辑提交消息" onClick={()=>setEditingMessage(true)}><Icon name="edit"/></button>
+      <ScmMenu commands={commands}/>
+      {branchMenu&&branchMenuLocation==='panel'&&branchPicker}
+    </div>
+    {repositoryExpanded&&<>
+      <div className="dvw-commit"><div className="dvw-commit-box"><textarea ref={messageInput} className="dvw-textarea dvw-commit-input" rows={1} value={message} onChange={event=>setMessage(event.target.value)} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&message.trim()){event.preventDefault();void commitChanges()}}} placeholder={`消息 (${isMacPlatform()?'⌘':'Ctrl+'}Enter 提交)`}/><button className="dvw-commit-ai" disabled={!generating&&(busy||!props.modelAvailable||(status?.changes.length??0)===0)} aria-busy={generating} title={generating?'停止生成提交信息':props.modelAvailable?'根据当前更改生成提交信息':props.modelHint} aria-label={generating?'停止生成提交信息':'生成提交信息'} onClick={()=>void generateMessage()}>{generating?<span className="dvw-scm-stop" aria-hidden="true"/>:<Icon name="sparkle"/>}</button></div><div className="dvw-commit-actions"><button className="dvw-commit-button" disabled={busy||!message.trim()||(status?.changes.length??0)===0} title={staged.length===0?'没有已暂存的更改':'提交暂存的更改'} onClick={()=>void commitChanges()}><Icon name="check"/> 提交</button><button className="dvw-commit-more" disabled={busy||!message.trim()||(status?.changes.length??0)===0} aria-haspopup="menu" aria-expanded={commitMenu} title="更多提交操作" aria-label="更多提交操作" onClick={()=>setCommitMenu(value=>!value)}><Icon name="chevron-down"/></button>{commitMenu&&<div className="dvw-commit-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges()}}>提交</button><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges('commit.amend')}}>提交（修改）</button><div className="dvw-commit-menu-sep" role="separator"/><button role="menuitem" onClick={()=>void commitThen('push')}>提交和推送</button><button role="menuitem" onClick={()=>void commitThen('sync')}>提交和同步</button></div>}</div></div>
+      <div className="dvw-git">{(status?.operation||status?.changes.some(change=>change.conflicted))&&<button className="dvw-commit-file" onClick={()=>openTools({ view: 'conflicts' })}><Icon name="warning"/> 处理 Git 操作与冲突</button>}{staged.length>0&&<section><GitGroupHeader title="暂存的更改" count={staged.length} expanded={expanded.staged} onToggle={()=>setExpanded(value=>({...value,staged:!value.staged}))}><button className="dvw-icon" title="取消暂存所有更改" onClick={()=>void action('unstage.all')}><Icon name="remove"/></button></GitGroupHeader>{expanded.staged&&<ChangeList files={staged} tree={tree} sort={sort} renderFile={change=>renderChange(change,'staged')}/>}</section>}<section><GitGroupHeader title="更改" count={changed.length} expanded={expanded.changes} onToggle={()=>setExpanded(value=>({...value,changes:!value.changes}))}><button className="dvw-icon" title="放弃所有更改" onClick={discardAll}><Icon name="discard"/></button><button className="dvw-icon" title="暂存所有更改" onClick={()=>void action('stage.all')}><Icon name="add"/></button></GitGroupHeader>{expanded.changes&&<ChangeList files={changed} tree={tree} sort={sort} renderFile={change=>renderChange(change,'worktree')}/>}</section></div>
+    </>}
+  </section>
+  const graphPane = <section className="dvw-graph" hidden={section==='all'&&props.multipleRepositories&&!repositoryExpanded} data-expanded={expanded.graph}>
+    <GitGroupHeader title="图表" expanded={expanded.graph} onToggle={()=>setExpanded(value=>({...value,graph:!value.graph}))}>
+      {section==='graph'&&props.graphRepositories!==undefined&&<span className="dvw-graph-repository-picker"><span className="dvw-graph-repository-picker-label" aria-hidden="true">{repository?.name??''}</span><select className="dvw-graph-repository-select" aria-label="选择图表仓库" value={repositoryPath??''} onChange={event=>props.onSelectGraphRepository?.(event.target.value)}>{props.graphRepositories.map(row=><option key={row.path} value={row.path}>{row.name}</option>)}</select></span>}
+      <button className="dvw-icon" title="刷新提交图表" onClick={refresh}><Icon name="refresh"/></button>
+    </GitGroupHeader>
+    {expanded.graph&&<CommitGraph sessionId={sessionId} repository={repositoryPath} commits={commits} expanded={expandedCommit} files={commitFileMap} onToggle={commit=>void toggleCommit(commit)} onOpenFile={(commit,file)=>void openCommitFile(commit,file)} hasMore={hasMoreCommits} loading={loadingCommits} onLoadMore={()=>void loadMoreCommits()}/>}
+  </section>
   return <>
     {status && props.statusSlot && createPortal(<div className="dvw-scm-status">
-      <button className="dvw-branch" title="切换分支" aria-haspopup="menu" aria-expanded={branchMenu} onClick={()=>void openBranchMenu()}><Icon name="git-branch"/> <span className="dvw-status-branch-name">{status.branch}</span></button>
+      <button className="dvw-branch" title="切换分支" aria-haspopup="menu" aria-expanded={branchMenu&&branchMenuLocation==='status'} onClick={()=>void openBranchMenu('status')}><Icon name="git-branch"/> <span className="dvw-status-branch-name">{status.branch}</span></button>
       <button className="dvw-branch" title="同步更改（先拉取再推送）" disabled={busy} onClick={()=>void action('sync')}><Icon name="refresh"/> ↓{status.behind} ↑{status.ahead}</button>
-      {branchMenu&&branchPicker}
+      {branchMenu&&branchMenuLocation==='status'&&branchPicker}
     </div>,props.statusSlot)}
-    {props.visible&&<div className="dvw-side-head"><strong>源代码管理</strong>{!status&&<button className="dvw-icon" title="刷新" onClick={refresh}><Icon name="refresh"/></button>}</div>}
-    {props.visible&&status&&<ScmPanes split={repositoryExpanded && expanded.graph}>
-      <section className="dvw-scm-changes" data-expanded={repositoryExpanded}>
-      <div className="dvw-scm-head">
-        <button className="dvw-group-toggle" aria-expanded={repositoryExpanded} onClick={()=>setRepositoryExpanded(!repositoryExpanded)}><Icon name={repositoryExpanded?'chevron-down':'chevron-right'}/>提交</button>
-        <button className="dvw-icon" title="提交" disabled={busy||!message.trim()} onClick={()=>void commitChanges()}><Icon name="check"/></button>
-        <button className="dvw-icon" title="刷新" disabled={busy} onClick={refresh}><Icon name="refresh"/></button>
-        <button className="dvw-icon" title="Git 工具" onClick={()=>openTools()}><Icon name="tools"/></button>
-        <button className="dvw-icon" title="提交历史" onClick={()=>openTools({view:'history'})}><Icon name="history"/></button>
-        <button className="dvw-icon" title="编辑提交消息" onClick={()=>setEditingMessage(true)}><Icon name="edit"/></button>
-        <ScmMenu commands={commands}/>
-        {!props.statusSlot&&branchMenu&&branchPicker}
-      </div>
-      {repositoryExpanded&&<>
-      <div className="dvw-commit"><div className="dvw-commit-box"><textarea ref={messageInput} className="dvw-textarea dvw-commit-input" rows={1} value={message} onChange={event=>setMessage(event.target.value)} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&message.trim()){event.preventDefault();void commitChanges()}}} placeholder={`消息 (${isMacPlatform()?'⌘':'Ctrl+'}Enter 在“${status.branch}”提交)`}/><button className="dvw-commit-ai" disabled={!generating&&(busy||!props.modelAvailable||status.changes.length===0)} aria-busy={generating} title={generating?'停止生成提交信息':props.modelAvailable?'根据当前更改生成提交信息':props.modelHint} aria-label={generating?'停止生成提交信息':'生成提交信息'} onClick={()=>void generateMessage()}>{generating?<span className="dvw-scm-stop" aria-hidden="true"/>:<Icon name="sparkle"/>}</button></div><div className="dvw-commit-actions"><button className="dvw-commit-button" disabled={busy||!message.trim()||status.changes.length===0} title={staged.length===0?'没有已暂存的更改':'提交暂存的更改'} onClick={()=>void commitChanges()}><Icon name="check"/> 提交</button><button className="dvw-commit-more" disabled={busy||!message.trim()||status.changes.length===0} aria-haspopup="menu" aria-expanded={commitMenu} title="更多提交操作" aria-label="更多提交操作" onClick={()=>setCommitMenu(value=>!value)}><Icon name="chevron-down"/></button>{commitMenu&&<div className="dvw-commit-menu" role="menu" onPointerDown={event=>event.stopPropagation()}><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges()}}>提交</button><button role="menuitem" onClick={()=>{setCommitMenu(false);void commitChanges('commit.amend')}}>提交（修改）</button><div className="dvw-commit-menu-sep" role="separator"/><button role="menuitem" onClick={()=>void commitThen('push')}>提交和推送</button><button role="menuitem" onClick={()=>void commitThen('sync')}>提交和同步</button></div>}</div></div>
-      <div className="dvw-git">{(status.operation||status.changes.some(change=>change.conflicted))&&<button className="dvw-commit-file" onClick={()=>openTools({ view: 'conflicts' })}><Icon name="warning"/> 处理 Git 操作与冲突</button>}{staged.length>0&&<section><GitGroupHeader title="暂存的更改" count={staged.length} expanded={expanded.staged} onToggle={()=>setExpanded(value=>({...value,staged:!value.staged}))}><button className="dvw-icon" title="取消暂存所有更改" onClick={()=>void action('unstage.all')}><Icon name="remove"/></button></GitGroupHeader>{expanded.staged&&<ChangeList files={staged} tree={tree} sort={sort} renderFile={change=>renderChange(change,'staged')}/>}</section>}<section><GitGroupHeader title="更改" count={changed.length} expanded={expanded.changes} onToggle={()=>setExpanded(value=>({...value,changes:!value.changes}))}><button className="dvw-icon" title="放弃所有更改" onClick={discardAll}><Icon name="discard"/></button><button className="dvw-icon" title="暂存所有更改" onClick={()=>void action('stage.all')}><Icon name="add"/></button></GitGroupHeader>{expanded.changes&&<ChangeList files={changed} tree={tree} sort={sort} renderFile={change=>renderChange(change,'worktree')}/>}</section></div>
-      </>}
-      </section>
-      <section className="dvw-graph" data-expanded={expanded.graph}>
-        <GitGroupHeader title="图表" expanded={expanded.graph} onToggle={()=>setExpanded(value=>({...value,graph:!value.graph}))}>
-          <button className="dvw-icon" title="刷新提交图表" onClick={refresh}><Icon name="refresh"/></button>
-        </GitGroupHeader>
-        {expanded.graph&&<CommitGraph sessionId={props.sessionId} commits={commits} expanded={expandedCommit} files={commitFileMap} onToggle={commit=>void toggleCommit(commit)} onOpenFile={(commit,file)=>void openCommitFile(commit,file)}/>}
-      </section>
-    </ScmPanes>}
+    {props.visible&&status&&(section==='graph'
+      ? graphPane
+      : <ScmPanes split={section==='all'&&!props.multipleRepositories&&repositoryExpanded&&expanded.graph} stacked={props.multipleRepositories}>
+        {changesVisible?changesPane:<></>}
+        {graphVisible?graphPane:<></>}
+      </ScmPanes>)}
     {(cloneOpen||creatingTag)&&<dialog className="dvw-scm-dialog" ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={()=>{setCloneOpen(false);setCreatingTag(false)}}>
       <form onSubmit={event=>{
         event.preventDefault()
@@ -1128,14 +1238,81 @@ function Git(props: { visible: boolean; statusSlot: HTMLElement | null; sessionI
       {editingMessage?<textarea autoFocus className="dvw-textarea" value={message} onChange={event=>setMessage(event.target.value)}/>:<pre>{gitOutput}</pre>}
       <button onClick={()=>{setEditingMessage(false);setGitOutput(undefined);messageInput.current?.focus()}}>关闭</button>
     </dialog>}
-    {status&&toolsSelection&&<GitTools key={JSON.stringify(toolsSelection)} open={toolsOpen} sessionId={props.sessionId} status={status} selection={toolsSelection} onClose={()=>setToolsOpen(false)} onRefresh={refresh} onOpenFile={props.onOpenFile} onDiff={props.onDiff}/>}
+    {status&&toolsSelection&&<GitTools key={JSON.stringify(toolsSelection)} open={toolsOpen} sessionId={sessionId} repository={repositoryPath} status={status} selection={toolsSelection} onClose={()=>setToolsOpen(false)} onRefresh={refresh} onOpenFile={path=>props.onOpenFile(workspacePathFor(path))} onDiff={showDiff}/>}
     {actionError!==undefined&&createPortal(<div className="dvw-confirm-backdrop dvw-git-dialog-layer" role="presentation" onMouseDown={()=>setActionError(undefined)}><section className="dvw-confirm dvw-git-error-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dvw-git-error-title" aria-describedby="dvw-git-error-message" onMouseDown={event=>event.stopPropagation()}><header className="dvw-git-error-head"><span className="dvw-git-error-mark" aria-hidden="true"><Icon name="git-commit"/></span><div><h2 id="dvw-git-error-title">{actionError.title}</h2><p id="dvw-git-error-message">{actionError.message}</p></div></header>{actionError.detail!==undefined&&<details className="dvw-git-error-detail"><summary>技术详情</summary><pre>{actionError.detail}</pre></details>}<footer><button autoFocus onClick={()=>setActionError(undefined)}>{actionError.canStageAll?'取消':'知道了'}</button>{actionError.canStageAll&&<button className="dvw-git-error-primary" onClick={()=>void stageAllAndCommit()}>暂存全部并提交</button>}</footer></section></div>,document.body)}
     {branchError!==undefined&&<div className="dvw-confirm-backdrop" role="presentation" onMouseDown={()=>setBranchError(undefined)}><section className="dvw-confirm" role="alertdialog" aria-modal="true" aria-labelledby="dvw-branch-error-title" onMouseDown={event=>event.stopPropagation()}><h2 id="dvw-branch-error-title">无法切换分支</h2><p className="dvw-branch-error-message">{branchError}</p><footer><button autoFocus onClick={()=>setBranchError(undefined)}>确定</button></footer></section></div>}
   </>
 }
 
 const ExplorerView = memo(Explorer)
-const GitView = memo(Git)
+const GitView = memo(function GitView(props: GitPanelProps) {
+  const [repositories, setRepositories] = useState<GitRepository[]>()
+  const [selected, setSelected] = useState<string>()
+  const [discoveryError, setDiscoveryError] = useState<string>()
+  const discovery = useRef<AbortController>()
+  const [drafts, setDrafts] = useState(() => new Map<string, string>())
+  const { sessionId } = props
+  const discover = useCallback(async () => {
+    discovery.current?.abort()
+    const controller = new AbortController()
+    discovery.current = controller
+    setDiscoveryError(undefined)
+    try {
+      const rows = await api<GitRepository[]>('git.repositories', { sessionId }, controller.signal)
+      if (controller.signal.aborted) return
+      if (!Array.isArray(rows)) throw new Error('宿主未返回 Git 仓库列表。')
+      setRepositories(rows)
+      setSelected(current => rows.find(row => row.path === current)?.path ?? rows[0]?.path)
+    } catch (error) {
+      if (!controller.signal.aborted) setDiscoveryError(error instanceof Error ? error.message : String(error))
+    }
+  }, [sessionId])
+  useEffect(() => {
+    if (!props.visible) return
+    void discover()
+    return () => discovery.current?.abort()
+  }, [discover, props.visible])
+
+  const repository = repositories?.find(row => row.path === selected) ?? repositories?.[0]
+  const draftKey = repository?.path ?? '.'
+  const updateMessage = (path: string, update: (previous: string) => string) => setDrafts(current => {
+    const previous = current.get(path) ?? ''
+    const message = update(previous)
+    if (message === previous) return current
+    const next = new Map(current)
+    if (message === '') next.delete(path)
+    else next.set(path, message)
+    return next
+  })
+  return <>
+    {props.visible && <>
+      <div className="dvw-side-head dvw-scm-title"><strong>源代码管理</strong>
+        <button type="button" className="dvw-icon" title="刷新 Git 仓库" aria-label="刷新 Git 仓库" onClick={() => void discover()}><Icon name="refresh"/></button>
+      </div>
+      {repositories === undefined && discoveryError === undefined && <div className="dvw-message" role="status">正在查找 Git 仓库…</div>}
+      {discoveryError && <div className="dvw-error" role="alert">{discoveryError}</div>}
+      {repositories?.length === 0 && <div className="dvw-message">当前工作区没有 Git 仓库。</div>}
+    </>}
+    {repositories !== undefined && repositories.length > 1 ? <>
+      <div className="dvw-scm-repository-panels" hidden={!props.visible}>
+        {repositories.map(row => <section className="dvw-scm-repository" key={row.path} data-repository={row.path}
+          data-active={row.path === repository?.path} aria-label={`Git 仓库：${row.name}（${row.path}）`}
+          onPointerDownCapture={()=>setSelected(row.path)} onFocusCapture={()=>setSelected(row.path)}>
+          <Git {...props} repository={row} multipleRepositories section="changes"
+            statusSlot={row.path===repository?.path?props.statusSlot:null}
+            message={drafts.get(row.path)??''} updateMessage={update=>updateMessage(row.path,update)} onDiscover={discover}/>
+        </section>)}
+      </div>
+      <div className="dvw-scm-shared-graph-host" hidden={!props.visible}>
+        <Git {...props} key={`graph:${repository?.path}`} repository={repository} multipleRepositories section="graph"
+          visible={props.visible} statusSlot={null} graphRepositories={repositories}
+          onSelectGraphRepository={setSelected} message="" updateMessage={()=>{}} onDiscover={discover}/>
+      </div>
+    </> : repositories?.length !== 0 && <Git {...props} key={draftKey} section="all"
+      visible={props.visible && (repositories !== undefined || discoveryError !== undefined)}
+      repository={repository} message={drafts.get(draftKey) ?? ''} updateMessage={update=>updateMessage(draftKey,update)} onDiscover={discover}/>}
+  </>
+})
 
 export function Workbench({ service, browser, rightSidebar, nativeConversation, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
   const [snapshot, setSnapshot] = useState(() => service.getSnapshot()); const [panels, setPanels] = useState(() => service.getPanels())
@@ -1232,6 +1409,7 @@ export function Workbench({ service, browser, rightSidebar, nativeConversation, 
     const saved = storedValue(GIT_DIFF_MODE_KEY)
     return saved === 'inline' || saved === 'split' ? saved : undefined
   })
+  const [gitChangesView, setGitChangesView] = useState<GitChangesView>(() => storedValue('dvw:git-tree') === 'true' ? 'tree' : 'list')
   const [gitLineBlame, setGitLineBlame] = useState(() => localStorage.getItem('dvw:git-line-blame') !== 'false')
   const defaultDiffMode = gitDiffStyle === 'ribbon' ? 'split' : 'inline'
   const diffMode = preferredDiffMode ?? defaultDiffMode
@@ -1610,6 +1788,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   useEffect(()=>localStorage.setItem('dvw:primary-side-visible',primarySideVisible?'open':'closed'),[primarySideVisible])
   useEffect(()=>localStorage.setItem('dvw:status-bar-visible',statusVisible?'open':'closed'),[statusVisible])
   useEffect(()=>localStorage.setItem('dvw:git-diff-style',gitDiffStyle),[gitDiffStyle])
+  useEffect(()=>{try{localStorage.setItem('dvw:git-tree',String(gitChangesView === 'tree'))}catch{/* Browser privacy settings may deny storage. */}},[gitChangesView])
   useEffect(()=>localStorage.setItem('dvw:git-line-blame',String(gitLineBlame)),[gitLineBlame])
   useEffect(()=>localStorage.setItem('dvw:font-size',String(fontSize)),[fontSize])
   useEffect(()=>{try{localStorage.setItem('dvw:editor-minimap',minimap?'on':'off')}catch{/* Browser privacy settings may deny storage. */}},[minimap])
@@ -2350,17 +2529,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     window.addEventListener('keydown',keydown,true)
     return()=>window.removeEventListener('keydown',keydown,true)
   },[service,snapshot.visible])
-  const openCommitPreview=useCallback((commit:string,path:string,title?:string)=>{
-    const key=`commit-file:${commit}:${path}`
-    const url=`/dsh-vscode/file?sessionId=${encodeURIComponent(sessionId??'')}&path=${encodeURIComponent(path)}&commit=${encodeURIComponent(commit)}`
+  const openCommitPreview=useCallback(({commit,path,repository}:GitCommitPreview,title?:string,sourcePath=path)=>{
+    const key=`commit-file:${JSON.stringify([repository,commit,path])}`
+    const params=new URLSearchParams({sessionId:sessionId??'',path,commit})
+    if (repository !== undefined) params.set('repository',repository)
+    const url=`/dsh-vscode/file?${params}`
     const image=IMAGE_PREVIEW_FILE.test(path)
     const documentPreview=documentPreviewKind(path)
-    setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title:title??path.split('/').at(-1)??path,content:'',draft:'',revision:commit,size:0,dirty:false,loaded:true,binary:false,tooLarge:false,diffSourcePath:path,imageUrl:image?url:undefined,documentPreview,documentUrl:documentPreview===undefined?undefined:url}])
+    setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title:title??path.split('/').at(-1)??path,content:'',draft:'',revision:commit,size:0,dirty:false,loaded:true,binary:false,tooLarge:false,diffSourcePath:sourcePath,imageUrl:image?url:undefined,documentPreview,documentUrl:documentPreview===undefined?undefined:url}])
     leaveDshPanel();setActive(key)
   },[sessionId,leaveDshPanel])
-  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:{commit:string;path:string})=>{const key=`diff:${path}`;const source=diffSourcePath??path
+  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:GitCommitPreview)=>{const key=`diff:${path}`;const source=diffSourcePath??path
     // Previewable documents open like VS Code's PDF/Office editors, including versions from commit history.
-    if(preview!==undefined&&isPreviewDocumentPath(preview.path)){openCommitPreview(preview.commit,preview.path,title);return}
+    if(preview!==undefined&&isPreviewDocumentPath(preview.path)){openCommitPreview(preview,title,source);return}
     if(diff===undefined)return
     if(isPreviewDocumentPath(source)&&!path.startsWith('commit:')){openPath(source);return}const binary=isBinaryDiffPath(source)||diff.original.includes('\0')||diff.modified.includes('\0')||/^Binary files .* differ$/m.test(diff.diff);setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title,content:diff.diff,draft:diff.diff,revision:'',size:diff.diff.length,binary,tooLarge:false,dirty:false,diff:binary?undefined:diff,diffSourcePath:source}]);leaveDshPanel();setActive(key)},[openPath,openCommitPreview,leaveDshPanel])
   useEffect(()=>{
@@ -2612,7 +2793,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const commitModelAvailable=commitModels.status==='ready'&&commitModel!==undefined&&commitModels.models.some(model=>model.provider===commitModel.provider&&model.model===commitModel.model)
   const commitModelHint=commitModels.status==='loading'||commitModels.status==='idle'?'正在读取 DSH 聊天中的模型':commitModels.status==='error'||commitModels.unavailable.length>0?'聊天模型当前不可用，请在设置中刷新或重新选择':'没有可用的聊天模型，请在设置中选择'
   const [gitStatusSlot,setGitStatusSlot] = useState<HTMLDivElement|null>(null)
-  const settingsPage=<WorkbenchSettings gitDiffStyle={gitDiffStyle} setGitDiffStyle={setGitDiffStyle} gitLineBlame={gitLineBlame} setGitLineBlame={setGitLineBlame} reviewMode={reviewMode} setReviewMode={setReviewMode} reviewFollow={reviewFollow} setReviewFollow={setReviewFollow} theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} minimap={minimap} setMinimap={setMinimap} primarySideVisible={primarySideVisible} setPrimarySideVisible={setPrimarySideVisible} chatVisible={sidebarConversationShown||chatVisible} setChatVisible={value=>{setChatVisible(value);if(useConversationSidebar&&sessionId!==undefined){if(value){removeConversationTab();requestConversationSidebar()}else{setConversationRequest(undefined);nativeConversation?.close(sessionId)}}}} conversationNavigation={conversationNavigation} setConversationNavigation={setConversationNavigation} statusVisible={statusVisible} setStatusVisible={setStatusVisible} markdownView={markdownView} setMarkdownView={setMarkdownView} defaultBrowser={defaultBrowser} setDefaultBrowser={setDefaultBrowser} openMode={openMode} setOpenMode={setOpenMode} resetFloatWindow={resetFloatGeometry} commitDetail={commitDetail} setCommitDetail={setCommitDetail} commitLanguage={commitLanguage} setCommitLanguage={setCommitLanguage} commitModel={commitModel} commitModelConfigured={commitModelConfigured} setCommitModel={selectCommitModel} commitModels={commitModels.models} commitModelStatus={commitModels.status} commitModelUnavailable={commitModels.unavailable} commitModelError={commitModels.error??''} refreshCommitModels={()=>void refreshCommitModels()} chatModel={commitModels.defaultModel} inlineCompletionMode={inlineCompletionMode} setInlineCompletionMode={setInlineCompletionMode} inlineCompletionModel={inlineCompletionModel} setInlineCompletionModel={setInlineCompletionModel} tsIntellisense={tsIntellisense} setTsIntellisense={setTsIntellisense} tsIndex={tsIndex} lspServers={lspServers} lspBusy={lspBusy} lspError={lspError} lspRuntime={lspRuntime} restartLsp={restartLspAction} pythonPath={pythonPath} setPythonPath={changePythonPath} changeLsp={changeLspAction} refreshLsp={refreshLspAction}/>
+  const settingsPage=<WorkbenchSettings gitChangesView={gitChangesView} setGitChangesView={setGitChangesView} gitDiffStyle={gitDiffStyle} setGitDiffStyle={setGitDiffStyle} gitLineBlame={gitLineBlame} setGitLineBlame={setGitLineBlame} reviewMode={reviewMode} setReviewMode={setReviewMode} reviewFollow={reviewFollow} setReviewFollow={setReviewFollow} theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} minimap={minimap} setMinimap={setMinimap} primarySideVisible={primarySideVisible} setPrimarySideVisible={setPrimarySideVisible} chatVisible={sidebarConversationShown||chatVisible} setChatVisible={value=>{setChatVisible(value);if(useConversationSidebar&&sessionId!==undefined){if(value){removeConversationTab();requestConversationSidebar()}else setConversationRequest(undefined)}}} conversationNavigation={conversationNavigation} setConversationNavigation={setConversationNavigation} statusVisible={statusVisible} setStatusVisible={setStatusVisible} markdownView={markdownView} setMarkdownView={setMarkdownView} defaultBrowser={defaultBrowser} setDefaultBrowser={setDefaultBrowser} openMode={openMode} setOpenMode={setOpenMode} resetFloatWindow={resetFloatGeometry} commitDetail={commitDetail} setCommitDetail={setCommitDetail} commitLanguage={commitLanguage} setCommitLanguage={setCommitLanguage} commitModel={commitModel} commitModelConfigured={commitModelConfigured} setCommitModel={selectCommitModel} commitModels={commitModels.models} commitModelStatus={commitModels.status} commitModelUnavailable={commitModels.unavailable} commitModelError={commitModels.error??''} refreshCommitModels={()=>void refreshCommitModels()} chatModel={commitModels.defaultModel} inlineCompletionMode={inlineCompletionMode} setInlineCompletionMode={setInlineCompletionMode} inlineCompletionModel={inlineCompletionModel} setInlineCompletionModel={setInlineCompletionModel} tsIntellisense={tsIntellisense} setTsIntellisense={setTsIntellisense} tsIndex={tsIndex} lspServers={lspServers} lspBusy={lspBusy} lspError={lspError} lspRuntime={lspRuntime} restartLsp={restartLspAction} pythonPath={pythonPath} setPythonPath={changePythonPath} changeLsp={changeLspAction} refreshLsp={refreshLspAction}/>
   if(!snapshot.visible)return settingsNode===undefined?null:createPortal(settingsPage,settingsNode)
   const floatTop=dshTitlebarHeight()
   const floatRectNow=floatMax
@@ -2995,7 +3176,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       </div>}
     </section>}</>} {workspace && <SearchView key={JSON.stringify([sessionId, workspace.cwd])} sessionId={sessionId} cwd={workspace.cwd} visible={snapshot.view==='search' && primarySideVisible} focus={searchFocus} isDirty={hasUnsavedSearchFile} onChanged={refreshChangedTabs} onOpen={openFromView}/>} {sessionId!==undefined&&<SSHView key={`ssh:${sessionId}`} sessionId={sessionId} chatConnectionId={sshChatStatus?.target?.id} visible={snapshot.view==='ssh'&&primarySideVisible} isDirty={hasUnsavedSearchFile} onOpen={openFromView} onOpenSource={openSourceFromView}
       onAddToDsh={(connection, entry) => addReferenceToDsh(remoteFileUri(connection.id, entry.path), { directory: entry.kind === 'directory' })}
-      onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} preferences={commitPreferences} model={commitModel} key={`git:${sessionId}`} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
+      onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} cwd={workspace?.cwd ?? cwd} preferences={commitPreferences} changesView={gitChangesView} setChangesView={setGitChangesView} model={commitModel} key={JSON.stringify(['git', sessionId, workspace?.cwd ?? cwd])} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
     {nativeLayout.sideWidth>0&&<PanelResizer className="dvw-side-resizer" label="拖动调整侧边栏宽度" size={nativeLayout.sideWidth} min={Math.min(PRIMARY_SIDE_MIN_WIDTH,sideWidthLimit)} max={sideWidthLimit} defaultSize={Math.min(210,sideWidthLimit)} direction={1} hideBelow={Math.min(105,Math.floor(nativeLayout.sideWidth))} onHide={()=>setPrimarySideVisible(false)} onResize={resizeSide}/>}
     <main className="dvw-main" onDragOverCapture={paneDragOver} onDragLeaveCapture={paneDragLeave} onDropCapture={paneDropHandler}><div className="dvw-panes">{renderNode(displayedLayout)}</div>{snapshot.bottomPanel===undefined&&<div className="dvw-bottom-reveal" title="向上拖动打开终端" onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();service.toggleBottomPanel('terminal');const statusHeight=statusVisible?24:0;const heightAt=(clientY:number)=>Math.max(120,Math.min(window.innerHeight-160,window.innerHeight-clientY-statusHeight));const move=(e:PointerEvent)=>setPanelHeight(heightAt(e.clientY));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up)};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up)}}/>}</main>
     {tabMenu&&menuTab&&<div className="dvw-context-menu dvw-tab-menu" role="menu" style={{left:Math.min(tabMenu.x,window.innerWidth-240),top:Math.min(tabMenu.y,window.innerHeight-180)}} onPointerDown={event=>event.stopPropagation()}>

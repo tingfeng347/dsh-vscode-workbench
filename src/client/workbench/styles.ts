@@ -325,6 +325,24 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-commit-ai{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:24px;min-width:24px;height:24px;padding:0;border:0;background:transparent;color:var(--dvw-text-3)}
 .dvw-commit-ai:hover:not(:disabled){background:var(--dvw-hover);color:var(--dvw-text)}
 .dvw-scm-panes,.dvw-scm-changes,.dvw-scm-panes>.dvw-graph{display:flex;flex-direction:column;min-height:0}
+.dvw-scm-title{flex:none;justify-content:space-between}
+.dvw-scm-repository-panels{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.dvw-scm-repository-panels[hidden],.dvw-scm-panes>.dvw-graph[hidden]{display:none}
+.dvw-scm-shared-graph-host{flex:0 0 auto;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--dvw-border);background:var(--dvw-side)}
+.dvw-scm-shared-graph-host[hidden]{display:none}
+.dvw-scm-shared-graph-host>.dvw-graph{min-height:0;margin:0;padding:0;border-top:0}
+.dvw-scm-shared-graph-host .dvw-graph-list{max-height:min(260px,38vh);overflow:auto;overscroll-behavior:contain}
+.dvw-graph-repository-picker{position:relative;display:inline-flex;flex:0 1 auto;width:max-content;min-width:8em;max-width:calc(100% - 88px);height:22px;margin-left:4px}
+.dvw-graph-repository-picker-label,.dvw-graph-repository-select{font:inherit;font-weight:500}
+.dvw-graph-repository-picker-label{display:block;min-width:0;visibility:hidden;padding:0 22px 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.dvw-graph-repository-select{position:absolute;inset:0;width:100%;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dvw-text);padding:0 22px 0 4px;cursor:pointer}
+.dvw-graph-repository-select:hover{background:var(--dvw-hover)}
+.dvw-graph-repository-select:focus-visible{outline:1px solid var(--dvw-accent);outline-offset:-1px}
+.dvw-scm-repository+.dvw-scm-repository{border-top:1px solid var(--dvw-border);margin-top:8px}
+.dvw-scm-repository[data-active=true]>.dvw-scm-panes>.dvw-scm-changes>.dvw-scm-head{background:var(--dvw-active)}
+.dvw-scm-repository-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dvw-scm-panes[data-stacked=true] .dvw-git{overflow:visible}
+.dvw-scm-panes[data-stacked=true] .dvw-graph-list{max-height:300px;overflow:auto}
 .dvw-scm-panes,.dvw-scm-panes>section[data-expanded=true]{flex:1 1 0}
 .dvw-scm-panes>section[data-expanded=false]{flex:none}
 .dvw-scm-panes>.dvw-graph{margin:0;padding:0;border-top:1px solid var(--dvw-border)}
@@ -338,6 +356,8 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-panes .dvw-group-head:is(:hover,:focus-within),
 :is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:var(--dvw-hover)}
 .dvw-scm-panes .dvw-group-toggle:hover,.dvw-ssh-section-head .dvw-group-toggle:hover{background:transparent}
+.dvw-scm-panes[data-stacked=true],.dvw-scm-panes[data-stacked=true]>section{flex:none}
+.codicon-repo:before{content:"\ea62"}
 .dvw-git .dvw-group-head{padding-left:4px}
 .dvw-git .dvw-group-head>.dvw-group-toggle{padding-left:0;gap:3px}
 .dvw-git .dvw-group-head>.dvw-icon{visibility:hidden}
@@ -360,7 +380,11 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-change-path small{overflow:hidden;text-overflow:ellipsis;color:var(--dvw-text-3)}
 .dvw-change:not(:hover):not(:focus-within) .dvw-icon{display:none}
 .dvw-change-folder{padding-left:10px}
-.dvw-change-folder summary{cursor:pointer;line-height:22px}
+.dvw-change-folder summary{display:flex;align-items:center;gap:3px;cursor:pointer;min-height:22px;list-style:none}
+.dvw-change-folder summary::-webkit-details-marker{display:none}
+.dvw-change-folder summary:hover{background:var(--dvw-hover)}
+.dvw-change-folder summary .dvw-chevron{flex:none}
+.dvw-change-folder summary .dvw-file-icon{margin-right:2px}
 .dvw-commit-ai[aria-busy=true]{background:var(--dvw-hover);color:var(--dvw-text)}
 .dvw-scm-stop{display:grid;place-items:center;width:16px;height:16px;border:1px solid currentColor;border-radius:50%}
 .dvw-scm-stop::after{content:"";width:6px;height:6px;border-radius:1px;background:currentColor}
@@ -928,7 +952,9 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-dvw-workbench-activ
 .dvw-explorer-head .dvw-icon[aria-pressed=true]{background:var(--dvw-active);color:var(--dvw-text)}
 .codicon-eye:before{content:"\ea70"}.codicon-eye-closed:before{content:"\eae7"}
 .dvw-graph>.dvw-group-head{padding-left:4px}
-.dvw-graph>.dvw-group-head>.dvw-group-toggle{padding-left:0;gap:3px}
+.dvw-graph-loading,.dvw-graph-more{display:block;width:100%;padding:7px;text-align:center;color:var(--dvw-text-3);font:inherit}.dvw-graph-more{border:0;background:transparent;color:var(--dvw-text-2);cursor:pointer}.dvw-graph-more:hover{background:var(--dvw-hover)}
+.dvw-graph>.dvw-group-head>.dvw-group-toggle{flex:0 0 auto;padding-right:3px;padding-left:0;gap:3px}
+.dvw-graph>.dvw-group-head>.dvw-icon{margin-left:auto}
 .codicon-gripper:before{content:"\eb04"}
 `
 

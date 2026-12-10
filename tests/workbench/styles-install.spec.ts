@@ -35,7 +35,7 @@ describe('installStyles', () => {
     expect(css).toContain('.dvw-diff-hunk-actions::before{content:"";position:absolute;inset:-12px -36px;pointer-events:none}')
     expect(css).toContain('.dvw-diff-ribbons path{fill:var(--dvw-diff-modified)}')
     expect(css).toContain('.dvw-ssh-workspace-section[data-expanded=true]')
-    expect(css).toContain(':is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}')
+    expect(css).toContain('.dvw-scm-head:hover,\n.dvw-ssh-section-head:is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}')
     expect(css).toContain(':is(.dvw-scm-head,.dvw-ssh-section-head) .dvw-icon{flex:0 1 22px;width:22px;min-width:17px;padding:0}')
     expect(css).toContain('.dvw-ssh-targets-resizer')
     dispose()

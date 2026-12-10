@@ -838,7 +838,7 @@ it('writes references through the shared DSH input without revealing the residen
   })
 
   expect(addReferences).toHaveBeenCalledOnce()
-  expect(addReferences).toHaveBeenCalledWith('s', [expect.objectContaining({ label: 'a.txt:1', ref: '@a.txt:1' })])
+  expect(addReferences).toHaveBeenCalledWith('s', [expect.objectContaining({ label: 'a.txt:1', ref: '@a.txt:1' })], undefined)
   expect(document.querySelector('.dvw-chat')).toBeNull()
 })
 
@@ -1338,7 +1338,7 @@ it('puts branch controls in the status bar and commit metadata in the hover card
 
 async function setupMultipleRepositories() {
   localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
-  await setup(false, {})
+  const service = await setup(false, {})
   const originalFetch = vi.mocked(fetch).getMockImplementation()!
   const repositories = [{ path: '.', name: 'parent' }, { path: 'modules/child', name: 'child' }]
   const changes = new Map(repositories.map(row => [row.path, [{
@@ -1362,7 +1362,7 @@ async function setupMultipleRepositories() {
     return originalFetch(url, options)
   })
   await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
-  return { repositories }
+  return { repositories, service }
 }
 
 function repositoryPanel(path: string) {
@@ -1377,6 +1377,92 @@ async function typeCommitMessage(panel: HTMLElement, message: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
+
+async function runRepositoryCommand(panel: ParentNode, label: string) {
+  await act(async () => panel.querySelector<HTMLButtonElement>('[aria-label="更多操作"]')!.click())
+  await act(async () => Array.from(panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(button => button.textContent === label)!.click())
+}
+
+async function reopenRepository(label: string) {
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="仓库操作"]')!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"][aria-label="仓库操作"] [role="menuitem"]')!.click())
+  await act(async () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="重新打开已关闭的仓库"] [role="menuitem"]')).find(button => button.textContent === label)!.click())
+}
+
+it('keeps the remaining collapsed repository identifiable when closing the other of two repositories', async () => {
+  await setupMultipleRepositories()
+  await act(async () => repositoryPanel('.').querySelector<HTMLButtonElement>('.dvw-scm-head .dvw-group-toggle')!.click())
+  await runRepositoryCommand(repositoryPanel('modules/child'), '关闭仓库')
+  expect(JSON.parse(localStorage.getItem('dvw:git-closed-repositories:/tmp/audit')!)).toEqual(['modules/child'])
+  expect(document.querySelector('.dvw-scm-repository-name')?.textContent).toBe('parent')
+  expect(repositoryPanel('.')).toBeDefined()
+  expect(repositoryPanel('modules/child')).toBeUndefined()
+  expect(document.querySelector('.dvw-commit-input')).toBeNull()
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('. 0')
+  await act(async () => repositoryPanel('.').querySelector<HTMLButtonElement>('.dvw-scm-head .dvw-group-toggle')!.click())
+  expect(document.querySelector('.dvw-commit-input')).not.toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
+  expect(repositoryPanel('.')).toBeDefined()
+  await reopenRepository('child（modules/child）')
+  expect(document.querySelectorAll('.dvw-scm-repository')).toHaveLength(2)
+})
+
+it('closes the active repository, keeps it closed on refresh and restores its independent draft when reopened', async () => {
+  await setupMultipleRepositories()
+  await typeCommitMessage(repositoryPanel('.'), 'parent draft')
+  await typeCommitMessage(repositoryPanel('modules/child'), 'child draft')
+  const picker = document.querySelector<HTMLSelectElement>('[aria-label="选择图表仓库"]')!
+  await act(async () => {
+    picker.value = 'modules/child'
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await runRepositoryCommand(repositoryPanel('modules/child'), '关闭仓库')
+  expect(repositoryPanel('modules/child')).toBeUndefined()
+  expect(document.querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('parent draft')
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('. 0')
+  expect(document.querySelector('.dvw-status [title="切换分支"]')?.textContent).toContain('main')
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
+  expect(document.querySelectorAll('.dvw-commit-input')).toHaveLength(1)
+  await reopenRepository('child（modules/child）')
+  expect(repositoryPanel('.').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('parent draft')
+  expect(repositoryPanel('modules/child').querySelector<HTMLTextAreaElement>('.dvw-commit-input')!.value).toBe('child draft')
+  expect(document.querySelector<HTMLSelectElement>('[aria-label="选择图表仓库"]')!.value).toBe('modules/child')
+  expect(document.querySelector('[aria-label="仓库操作"]')).toBeNull()
+})
+
+it('closes other repositories and recovers after closing every repository', async () => {
+  await setupMultipleRepositories()
+  await runRepositoryCommand(repositoryPanel('modules/child'), '关闭其他仓库')
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('modules/child 0')
+  await runRepositoryCommand(document.querySelector('.dvw-scm-changes')!, '关闭仓库')
+  expect(document.querySelectorAll('.dvw-commit-input,.dvw-graph,.dvw-scm-status')).toHaveLength(0)
+  expect(document.body.textContent).toContain('所有 Git 仓库均已关闭')
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新 Git 仓库"]')!.click())
+  expect(document.querySelector('.dvw-commit-input')).toBeNull()
+  await reopenRepository('全部仓库')
+  expect(document.querySelectorAll('.dvw-scm-repository')).toHaveLength(2)
+  expect(document.body.textContent).not.toContain('所有 Git 仓库均已关闭')
+})
+
+it('persists closed repositories across remounts and isolates them by workspace', async () => {
+  const { service } = await setupMultipleRepositories()
+  await runRepositoryCommand(repositoryPanel('modules/child'), '关闭仓库')
+  await act(async () => { root!.unmount(); root = undefined })
+  await mount(service)
+  expect(document.querySelectorAll('.dvw-commit-input')).toHaveLength(1)
+  expect(document.querySelector('.dvw-graph-subject')?.textContent).toBe('. 0')
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, options) => String(url).endsWith('/workspace')
+    ? Response.json({ ok: true, value: { cwd: '/tmp/other-workspace', name: 'other' } })
+    : originalFetch(url, options))
+  await act(async () => root!.render(<Workbench service={service} sessionId="other" cwd="/tmp/other-workspace"/>))
+  expect(document.querySelectorAll('.dvw-scm-repository')).toHaveLength(2)
+  expect(document.querySelector('[aria-label="仓库操作"]')).toBeNull()
+  vi.mocked(fetch).mockImplementation(originalFetch)
+  await act(async () => root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit"/>))
+  expect(document.querySelectorAll('.dvw-commit-input')).toHaveLength(1)
+  expect(document.querySelector('[aria-label="仓库操作"]')).not.toBeNull()
+})
 
 it('shows both repository commit forms and changes together, preserves independent drafts and scopes a child commit', async () => {
   await setupMultipleRepositories()
@@ -1472,6 +1558,33 @@ it('resizes the shared graph in multi-repository mode and hides the divider whil
     expect(position()).toBe('220')
     expect(document.querySelectorAll('.dvw-graph')).toHaveLength(1)
   } finally {
+    height.mockRestore()
+  }
+})
+
+it('keeps Git branch status without rendering the shared graph split in Explorer', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+  const dispose = installStyles()
+  const switchTo = async (title: string) => {
+    await act(async () => document.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click())
+  }
+  try {
+    await setupMultipleRepositories()
+    const panes = document.querySelector<HTMLElement>('.dvw-scm-panes > .dvw-scm-shared-graph-host')!.parentElement!
+    expect(getComputedStyle(panes).display).toBe('flex')
+    expect(panes.querySelector('.dvw-scm-resizer')).not.toBeNull()
+    await switchTo('资源管理器')
+    expect(document.querySelector('.dvw-explorer-head')).not.toBeNull()
+    expect(document.querySelector('.dvw-scm-status .dvw-status-branch-name')?.textContent).toBe('main')
+    expect(panes.hidden).toBe(true)
+    expect(getComputedStyle(panes).display).toBe('none')
+    expect(panes.querySelector('.dvw-scm-resizer')).toBeNull()
+    await switchTo('源代码管理')
+    expect(panes.hidden).toBe(false)
+    expect(getComputedStyle(panes).display).toBe('flex')
+    expect(panes.querySelector('.dvw-scm-resizer')).not.toBeNull()
+  } finally {
+    dispose()
     height.mockRestore()
   }
 })

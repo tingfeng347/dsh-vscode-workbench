@@ -58,3 +58,26 @@ it('separates a native chip from existing draft text', () => {
   expect(insertText).toHaveBeenCalledWith(' ', { start: 4, end: 4, draftRev: 1 })
   expect(insertReference).toHaveBeenCalledWith(reference, { start: 5, end: 5, draftRev: 2 })
 })
+
+it('binds the visible composer before writing a reference into the shared editor', () => {
+  const hiddenComposer = { textContent: '' } as HTMLElement
+  const visibleComposer = { textContent: '', isConnected: true } as HTMLElement
+  let attached = hiddenComposer
+  const editor = {
+    getRootElement: () => attached,
+    setRootElement: vi.fn((element: HTMLElement) => { attached = element }),
+  }
+  const reference = dshReferenceInsert('src/app.ts', { lines: { startLine: 18, endLine: 20 } })
+  const shell = {
+    editor,
+    snapshot: { draft: '', occurrences: [] },
+    actions: { captureInsertion: () => ({ start: 0, end: 0, draftRev: 1 }) },
+    insertReference: vi.fn(() => { attached.textContent = reference.label; return true }),
+  }
+  const input = createConversationReferenceInput(() => ({ input: { shell: () => shell } }))
+
+  expect(input.addReferences('s', [reference], visibleComposer)).toBe(true)
+  expect(visibleComposer.textContent).toBe('app.ts:18-20')
+  expect(hiddenComposer.textContent).toBe('')
+  expect(editor.setRootElement).toHaveBeenCalledExactlyOnceWith(visibleComposer)
+})

@@ -327,7 +327,7 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-panes,.dvw-scm-changes,.dvw-graph{display:flex;flex-direction:column;min-height:0}
 .dvw-scm-title{flex:none;justify-content:space-between}
 .dvw-scm-repository-panels{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;container:dvw-repositories / size}
-.dvw-scm-repository-panels[hidden],.dvw-scm-panes>.dvw-graph[hidden]{display:none}
+.dvw-scm-panes[hidden],.dvw-scm-repository-panels[hidden],.dvw-scm-panes>.dvw-graph[hidden]{display:none}
 .dvw-scm-shared-graph-host{flex:0 0 auto;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--dvw-border);background:var(--dvw-side)}
 .dvw-scm-shared-graph-host[hidden]{display:none}
 .dvw-scm-shared-graph-host>.dvw-graph{margin:0;padding:0;border-top:0}
@@ -341,7 +341,6 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-repository+.dvw-scm-repository{border-top:1px solid var(--dvw-border);margin-top:8px}
 .dvw-scm-controls{flex:none}
 .dvw-scm-repository .dvw-scm-controls{position:sticky;top:0;z-index:5;background:var(--dvw-side)}
-.dvw-scm-repository[data-active=true] .dvw-scm-head{background-image:linear-gradient(var(--dvw-active),var(--dvw-active))}
 @container dvw-repositories (height < 208px){
   .dvw-scm-repository .dvw-scm-controls{display:contents}
   .dvw-scm-repository .dvw-scm-head{position:sticky;top:0;background-color:var(--dvw-side)}
@@ -364,7 +363,8 @@ body[data-dvw-workbench-active] [data-sidebar-toggle]{display:none!important}
 .dvw-scm-changes .dvw-git,.dvw-scm-panes .dvw-graph-list{min-height:0;overflow:auto;overscroll-behavior:contain}
 .dvw-scm-panes .dvw-group-head{flex:none}
 .dvw-scm-panes .dvw-group-head:is(:hover,:focus-within),
-:is(.dvw-scm-head,.dvw-ssh-section-head):is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}
+.dvw-scm-head:hover,
+.dvw-ssh-section-head:is(:hover,:focus-within){background:color-mix(in srgb,var(--dvw-side) 92%,var(--dvw-text) 8%)}
 .dvw-scm-panes .dvw-group-toggle:hover,.dvw-ssh-section-head .dvw-group-toggle:hover{background:transparent}
 .dvw-scm-panes[data-stacked=true],.dvw-scm-panes[data-stacked=true]>section{flex:none}
 .codicon-repo:before{content:"\ea62"}
@@ -789,10 +789,7 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-dvw-workbench-activ
 .dvw-ssh-panel-toolbar>span{min-width:0;flex:1;display:flex;align-items:center;gap:5px;overflow:hidden;color:var(--dvw-text-2);font-size:var(--dvw-ssh-font);font-weight:600;text-overflow:ellipsis;white-space:nowrap}
 .dvw-ssh-panel-toolbar>span>.codicon{color:var(--dvw-accent);font-size:13px}
 .dvw-ssh-panel-toolbar small{color:var(--dvw-text-3);font-size:var(--dvw-ssh-font-caption);font-weight:400}
-.dvw-ssh-tree{flex:1;min-height:0;overflow:auto;padding:3px 0 8px}
-.dvw-ssh-tree-row{height:26px;display:flex;align-items:center;gap:4px;padding-right:6px;cursor:pointer;white-space:nowrap}
-.dvw-ssh-tree-row:hover{background:var(--dvw-hover)}
-.dvw-ssh-tree-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dvw-ssh-tree-section>.dvw-tree{min-height:0}
 .dvw-ssh-empty{padding:18px 10px;color:var(--dvw-text-3);font-size:var(--dvw-ssh-font-small);text-align:center}
 .dvw-ssh-spinner{width:11px;height:11px;margin-left:auto;flex:none;border:1px solid color-mix(in srgb,var(--dvw-accent) 26%,transparent);border-top-color:var(--dvw-accent);border-radius:50%;animation:dvw-spin .8s linear infinite}
 .dvw-ssh-search{flex:none;display:flex;flex-direction:column;gap:5px;padding:7px 7px 6px;border-bottom:1px solid var(--dvw-border-soft)}
@@ -903,13 +900,14 @@ html[data-windows-titlebar]:not([data-fullscreen]) body[data-dvw-workbench-activ
 .dvw-ssh-chat-target{position:relative;min-width:0;max-width:100%;margin:0;color:var(--dsw-alias-label-secondary,var(--dvw-text-2,#666))}
 .dvw-ssh-chat-trigger{display:inline-flex;align-items:center;gap:4px;width:100%;max-width:100%;height:24px;padding:2px 5px;border:0;border-radius:4px;background:transparent;color:inherit;font:11px/1.4 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);cursor:pointer}
 .dvw-ssh-chat-trigger>.codicon{flex:none;font-size:12px}
-.dvw-ssh-chat-trigger>span:not(.codicon){flex:none;overflow:visible;text-overflow:clip;white-space:nowrap}
+.dvw-ssh-chat-trigger>span:not(.codicon){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dvw-ssh-chat-trigger:hover,.dvw-ssh-chat-trigger[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover,var(--dvw-hover,#8882))}
 .dvw-ssh-chat-menu{position:fixed;z-index:1000;inset:auto;box-sizing:border-box;min-width:0;max-width:calc(100vw - 24px);max-height:40vh;padding:8px;overflow:auto;border:1px solid color-mix(in srgb,var(--dvw-chat--dsw-alias-border-l3,#333) 60%,transparent);border-radius:12px;color:var(--dvw-chat--dsw-alias-label-primary,#ddd);background:var(--dvw-chat--dsw-alias-bg-layer-2,#252526);box-shadow:0 16px 40px #0004,0 2px 6px #0002;font-family:var(--dvw-chat--dsw-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif);font-size:12px;isolation:isolate}
 .dvw-ssh-chat-menu button{display:flex;align-items:center;gap:8px;width:100%;height:34px;min-width:0;padding:0 8px;border:0;border-radius:6px;overflow:hidden;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .dvw-ssh-chat-menu button:hover{background:var(--dvw-chat--dsw-alias-interactive-bg-hover,#ffffff12)}
 .dvw-ssh-chat-menu button>span:not(.codicon){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dvw-ssh-chat-menu button small{max-width:50%;overflow:hidden;color:var(--dvw-chat--dsw-alias-label-secondary,#aaa);font-size:11px;font-weight:400;text-overflow:ellipsis;white-space:nowrap}
+.dvw-ssh-chat-error{padding:5px 8px;font-size:11px;overflow-wrap:anywhere}
 .dvw-ssh-entry-dialog{width:min(400px,calc(100vw - 40px))}
 .dvw-ssh-workspace-picker{width:min(560px,calc(100vw - 40px))}
 .dvw-ssh-workspace-location{height:34px;display:flex;align-items:center;gap:6px;padding:0 5px 0 7px;border:1px solid var(--dvw-border);border-radius:5px;background:var(--dvw-surface-2)}

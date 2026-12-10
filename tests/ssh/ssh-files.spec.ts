@@ -261,14 +261,17 @@ it.skipIf(process.platform === 'win32')('routes native DSH file tools and refere
   let guard!: Parameters<ChatServices['tools']['guard']>[0]
   let mode = 'read-only'
   let status = 'idle'
+  const releaseTools = vi.fn()
+  const restrict = vi.fn(() => releaseTools)
   const localCompletion = vi.fn(async () => [{ path: 'local.txt', kind: 'file' as const }])
   const services: ChatServices = {
-    agents: { get: () => ({ status }) },
+    agents: { get: id => id === session ? { status, ctx: { tools: { restrict } } } : undefined },
     sandboxPolicy: { resolve: () => ({ mode }) },
     fileReferences: { list: localCompletion },
     tools: {
       register(next, options) { tool = next; activation = options; return () => {} },
       guard(next) { guard = next; return () => {} },
+      definitions: () => [{ name: 'bash' }, { name: 'todo_write' }, { name: 'ssh_workspace' }],
     },
   }
   const dispose = chat.install(services)
@@ -278,6 +281,7 @@ it.skipIf(process.platform === 'win32')('routes native DSH file tools and refere
     const execution = { agent, name: tool.name, callId: 'fixture', signal: new AbortController().signal }
     expect(activation.when({ agent })).toBe(false)
     expect(chat.select(session, connection.id)).toMatchObject({ available: true, connected: true, target: { id: connection.id } })
+    expect(restrict).toHaveBeenCalledExactlyOnceWith({ allow: ['ssh_workspace', 'todo_write'] })
     expect(activation.when({ agent })).toBe(true)
     expect(activation.when({ agent: otherAgent })).toBe(false)
     const nested = join(workspace, 'nested')
@@ -306,6 +310,10 @@ it.skipIf(process.platform === 'win32')('routes native DSH file tools and refere
     disconnectSsh(session, connection.id)
     expect(chat.status(session)).toMatchObject({ connected: false, target: { id: connection.id } })
     expect(guard({ ...execution, name: 'bash' })).toContain('targets SSH')
+    status = 'idle'
+    expect(chat.select(session, null)).toMatchObject({ target: undefined })
+    expect(releaseTools).toHaveBeenCalledOnce()
+    expect(guard({ ...execution, name: 'bash' })).toBeUndefined()
   } finally { dispose() }
   expect(services.fileReferences.list).toBe(localCompletion)
 })

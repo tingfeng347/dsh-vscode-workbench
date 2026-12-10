@@ -35,14 +35,21 @@ export function SshChatTarget({ conversationRoot, sessionId, visible, status, lo
     let frame = 0
     const attach = () => {
       const usage = conversationRoot.querySelector<HTMLButtonElement>('button[aria-label*="上下文已用"], button[title*="上下文已用"]')
-      const bar = conversationRoot.querySelector<HTMLElement>('[data-slot="conversation.composer.bar"]')
       const nextStatusRow = usage?.parentElement ?? null
-      const anchor = nextStatusRow ?? bar?.parentElement
-      if (!anchor || (node.parentElement === anchor && statusRow === nextStatusRow)) return
+      // The first reply can begin before context usage is available. Keep the
+      // control in the native dock, even while the status row is empty.
+      const anchor = nextStatusRow ?? conversationRoot.querySelector<HTMLElement>('[data-composer-dock]')
+      if (node.parentElement === anchor && statusRow === nextStatusRow) return
       statusRow?.removeAttribute('data-dvw-ssh-chat-status')
       statusRow = nextStatusRow
+      if (!anchor) {
+        node.remove()
+        setHost(undefined)
+        setChoices(undefined)
+        return
+      }
       statusRow?.setAttribute('data-dvw-ssh-chat-status', '')
-      anchor.insertBefore(node, usage ?? bar?.nextSibling ?? null)
+      anchor.insertBefore(node, usage ?? null)
       setHost(node)
     }
     const observer = new MutationObserver(records => {
@@ -106,7 +113,10 @@ export function SshChatTarget({ conversationRoot, sessionId, visible, status, lo
     setBusy(true)
     setError(undefined)
     try { setChoices(await api<SshConnection[]>('ssh.connections', { sessionId })) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
+    catch (cause) {
+      setChoices([])
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
     finally { setBusy(false) }
   }
   const choose = async (id: string | null) => {
@@ -116,18 +126,21 @@ export function SshChatTarget({ conversationRoot, sessionId, visible, status, lo
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) }
     finally { setBusy(false) }
   }
+  const target = status.target
+  const disconnected = target !== undefined && status.connected === false
+  const label = target ? `${target.label}${disconnected ? '（已断开）' : ''}` : '选择 SSH'
   return createPortal(<div className="dvw-ssh-chat-target" onKeyDown={event => { if (event.key === 'Escape') setChoices(undefined) }}>
     <button ref={trigger} type="button" className="dvw-ssh-chat-trigger" disabled={busy} aria-expanded={choices !== undefined}
-      aria-haspopup="menu" onClick={() => void toggle()} title={status.target?.root ?? '选择 DSH 对话工作区'}>
-      <Icon name={status.target ? 'remote' : 'folder'}/>
-      <span>选择 SSH</span>
+      aria-haspopup="menu" onClick={() => void toggle()} title={target ? `${label} · ${target.root}` : '选择 DSH 对话工作区'}>
+      <Icon name={disconnected ? 'warning' : target ? 'remote' : 'folder'}/>
+      <span>{label}</span>
     </button>
     {choices !== undefined && createPortal(<div className="dvw-ssh-chat-menu" role="menu" aria-label="选择 DSH 对话工作区" style={menuPosition}>
-      <button type="button" role="menuitem" disabled={busy} onClick={() => void choose(null)}><Icon name="folder"/><span>{localName ?? '本地工作区'}</span><small>本地</small></button>
-      {choices.map(choice => <button key={choice.id} type="button" role="menuitem" disabled={busy}
-        title={choice.root} onClick={() => void choose(choice.id)}><Icon name="server"/><span>{choice.label}</span><small>{choice.root}</small></button>)}
+      <button type="button" role="menuitemradio" aria-checked={target === undefined} disabled={busy} onClick={() => void choose(null)}><Icon name={target === undefined ? 'check' : 'folder'}/><span>{localName ?? '本地工作区'}</span><small>本地</small></button>
+      {choices.map(choice => <button key={choice.id} type="button" role="menuitemradio" aria-checked={target?.id === choice.id} disabled={busy}
+        title={choice.root} onClick={() => void choose(choice.id)}><Icon name={target?.id === choice.id ? 'check' : 'server'}/><span>{choice.label}</span><small>{choice.root}</small></button>)}
       <button type="button" role="menuitem" disabled={busy} onClick={() => { setChoices(undefined); onOpenSsh() }}><Icon name="add"/>选择或添加 SSH 主机</button>
+      {error && <div className="dvw-ssh-chat-error" role="alert">{error}</div>}
     </div>, document.body)}
-    {error && <span className="dvw-ssh-chat-error" role="alert">{error}</span>}
   </div>, host)
 }

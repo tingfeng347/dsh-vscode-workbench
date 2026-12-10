@@ -41,17 +41,25 @@ Installing from the DSH Plugins page or a marketplace enables the plugin automat
 | --- | --- |
 | Files and editing | Create, rename, move, delete, and drag files, with multi-selection, split panes, Monaco editing, and per-workspace layout restoration. Saves use revision checks and atomic writes. |
 | Workspace search and replace | Search with case, whole-word, regular-expression, and include or exclude path options. Preview and replace one match, one file, or all results. |
-| Git and file review | Stage, commit, amend, push, and sync from Source Control. Compare staged files with `HEAD` and browse the automatically refreshed commit graph. Change blocks in split diffs can add a file reference with the affected lines to the DSH conversation. IDEA / PyCharm split diffs are the default, with VS Code inline diffs available as an alternative. |
+| Git and file review | Manage multiple Git repositories in one workspace. Stage, commit, amend, push, and sync for each repository. Browse commit history in the graph and add changed lines from a side-by-side diff to a DSH conversation. |
 | Language intelligence and debugging | Install and restart language servers for completion, definitions, references, fixes, formatting, and Problems. The Debug panel supports breakpoints, stepping, call stacks, and variables. |
 | AI assistance | Use Off, Manual, or Automatic code completion. Review all or the latest AI changes by block, file, or batch, with optional auto-follow. |
 | Remote SSH development | Connect with an OpenSSH alias or address using ssh-agent, a private key, or a password. Edit, download, and drag and drop remote files. Use search and replace, Git, and the terminal. The SSH selector below the DSH composer switches between connected workspaces and supports remote file and line references. |
 | Documents and web pages | Preview Markdown, images, PDFs, Excel, Word, and PowerPoint in tabs, and open web links or local HTML in the built-in or system browser. |
-| Terminal and DSH chat | Use the official Harness terminal with multiple sessions, renaming, and splits. Add files or editor selections to DSH chat and open generated file links from the current session. The workbench chat remains the default; use the official conversation header actions to open it in the sidebar or editor. |
+| Terminal and DSH chat | Use the official Harness terminal with multiple sessions, renaming, and splits. Add content from Explorer, the editor, the terminal, or Problems to a DSH draft. Open generated file links from the conversation. |
 | Workspaces, layout, and window | Manage workspaces and sessions, arrange the activity bar, sidebars, chat, terminal, themes, and font size. The editor supports half and quarter-screen drops; when files are open, chat leaves one quarter of the editor area available, and it can fill an empty editor area otherwise. Floating windows support dragging, resizing, fullscreen, and remembered geometry. |
+
+### Git source control
+
+- Source Control discovers the root repository, nested repositories, and Git worktrees in the workspace. Each repository displays its own changes and commit message. Use **More Actions** or the Git section of Workbench settings to switch between a file list and a directory tree.
+- When multiple repositories are open, use the picker in the **Graph** header to choose which history to view. The graph loads the first 50 commits, then loads 50 more at a time as you scroll near the bottom. Drag the divider between Changes and Graph to resize the panes, or double-click it to restore the default height. The graph refreshes after a commit.
+- Choose **Close Repository** or **Close Other Repositories** from a repository's **More Actions** menu. The workspace remembers closed repositories, which you can reopen from **Repository Actions** in the Source Control header.
+- Compare staged files with `HEAD`. Diffs use the IDEA / PyCharm side-by-side layout by default. You can switch to the VS Code inline layout in settings.
 
 ### Conversations and layout
 
-- In the official conversation header's `…` menu, choose **Open conversation in editor** to open the current session as an editor tab. The same menu can move it back to the sidebar or close the conversation panel.
+- The workbench conversation panel and the DSH sidebar conversation can be opened independently. Use **Open conversation in editor** in the conversation header to open a session as an editor tab.
+- Select multiple files or folders in Explorer to add them to the current DSH draft together. Hold `Ctrl/Cmd` and click a file location in local terminal output to jump to it. You can also select terminal output and ask DSH from the context menu, or use **Ask DSH** beside a diagnostic in Problems to attach its message and location.
 - Conversation tabs, file tabs, and Explorer files can be dropped on any editor edge for half- or quarter-screen groups; dropping in the center moves the item into the current editor group.
 - The official browser and its start page remain in the official right sidebar instead of being redirected into workbench editor tabs. An empty editor group can open a workspace or be closed.
 
@@ -68,18 +76,18 @@ Installing from the DSH Plugins page or a marketplace enables the plugin automat
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/source-control-light.png" width="800" alt="Source control, commit graph, and inline/split diffs">
-  <br><em>Source control, commit graph, and inline/split diffs</em>
+  <img src="assets/screenshots/ssh-remote-light.png" width="800" alt="SSH remote development with the remote Explorer, SSH terminal, and DSH chat">
+  <br><em>SSH remote development with the remote Explorer, SSH terminal, and DSH chat</em>
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/native-sidebar-light.png" width="800" alt="Workbench with the native DSH right sidebar">
+  <br><em>Workbench with the native DSH right sidebar</em>
 </p>
 
 <p align="center">
   <img src="assets/screenshots/git-diff-side-by-side-light.png" width="800" alt="IDEA / PyCharm side-by-side diff with change connectors, folding, and navigation">
   <br><em>IDEA / PyCharm side-by-side diff with change connectors, folding, and navigation</em>
-</p>
-
-<p align="center">
-  <img src="assets/screenshots/welcome-light.png" width="800" alt="Legacy welcome-page screenshot">
-  <br><em>Legacy welcome-page screenshot (for reference only)</em>
 </p>
 
 <p align="center">
@@ -112,7 +120,7 @@ Installing from the DSH Plugins page or a marketplace enables the plugin automat
 | `` Ctrl+` `` | Show or hide the terminal |
 | `` Ctrl+Shift+` `` | Create a terminal |
 | `Ctrl+T` / `⌘T` | Open the official browser |
-| `Ctrl/Cmd+Alt+K` | Add the current file or selected code to DSH chat from the editor |
+| `Ctrl/Cmd+Alt+K` | Add selected Explorer items, the current file, or selected code to the DSH draft |
 | `Alt/Option+\` | Trigger AI code completion when enabled |
 | `Tab` / `Esc` | Accept or dismiss an AI inline suggestion |
 | `Ctrl/Cmd+Enter` | Commit from the commit message field |

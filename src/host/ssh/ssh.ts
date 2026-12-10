@@ -307,7 +307,7 @@ Add-Type -TypeDefinition $source -OutputAssembly $env:DSH_ASKPASS_OUTPUT -Output
   execFileSync(powerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
     env: { ...process.env, DSH_ASKPASS_OUTPUT: path },
     stdio: 'ignore',
-    timeout: 10_000,
+    timeout: 30_000,
     windowsHide: true,
   })
   return path

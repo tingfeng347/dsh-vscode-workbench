@@ -12,6 +12,7 @@ import type { FileEntry, GitChange, GitCommit } from '../../src/shared/types.ts'
 import type { DshConversationMenus } from '../../src/client/dsh/DshConversationPanel.tsx'
 import { NativeConversation } from '../../src/client/dsh/nativeConversation.ts'
 import { getWatchExpanded } from '../../src/client/workspace/watch-paths.ts'
+import { installStyles } from '../../src/client/workbench/styles.ts'
 
 type EditorProps = Parameters<typeof MonacoEditor>[0]
 type DiffProps = Parameters<typeof MonacoDiffEditor>[0]
@@ -1523,6 +1524,43 @@ it('loads the graph in batches of 50, ignores repeated scrolls in flight and sto
   await act(async () => scrollGraph())
   expect(load.mock.calls.map(([skip]) => skip)).toEqual([0, 50, 100])
   expect(document.querySelector('.dvw-graph-more')).toBeNull()
+})
+
+it('keeps repository controls in the changes pane and pages the shared graph independently', async () => {
+  await setupMultipleRepositories()
+  const originalFetch = vi.mocked(fetch).getMockImplementation()!
+  const commits = graphCommits('shared', 123)
+  const offsets: number[] = []
+  vi.mocked(fetch).mockImplementation((url, options) => {
+    const body = JSON.parse(String(options?.body)) as { action?: string; skip?: number }
+    if (body.action !== 'log') return originalFetch(url, options)
+    offsets.push(body.skip!)
+    return Promise.resolve(Response.json({ ok: true, value: commits.slice(body.skip, body.skip! + 50) }))
+  })
+  const dispose = installStyles()
+  try {
+    await act(async () => document.querySelector<HTMLButtonElement>('[title="刷新提交图表"]')!.click())
+    const panels = document.querySelector('.dvw-scm-repository-panels')!
+    const controls = repositoryPanel('.').querySelector('.dvw-scm-controls')!
+    expect(panels.contains(controls)).toBe(true)
+    expect(controls.querySelector('.dvw-scm-head')).not.toBeNull()
+    expect(controls.querySelector('.dvw-commit-input')).not.toBeNull()
+    expect(getComputedStyle(controls).position).toBe('sticky')
+    const graph = document.querySelector<HTMLElement>('.dvw-scm-shared-graph-host > .dvw-graph')!
+    expect(panels.contains(graph)).toBe(false)
+    // A block container lets the list grow past its pane instead of scrolling.
+    expect(getComputedStyle(graph).display).toBe('flex')
+    expect(getComputedStyle(graph).flexDirection).toBe('column')
+    expect(getComputedStyle(graph).minHeight).toBe('0px')
+    expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(50)
+    await act(async () => scrollGraph())
+    expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(100)
+    await act(async () => scrollGraph())
+    expect(document.querySelectorAll('.dvw-graph-row')).toHaveLength(123)
+    expect(offsets).toEqual([0, 50, 100])
+  } finally {
+    dispose()
+  }
 })
 
 it.each(['success', 'error'])('ignores an older first page finishing with %s after a newer refresh', async outcome => {

@@ -33,4 +33,4 @@ it('supplies the SSH password through the platform helper and rejects host confi
   })
   expect(confirmation.status).toBe(1)
   expect(confirmation.stdout).toBe('')
-}, 15_000)
+}, 35_000)

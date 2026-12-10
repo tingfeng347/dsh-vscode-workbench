@@ -5,6 +5,8 @@ import { getLiveSshConnection, remoteRelativePath, sshExecute, sshListFiles, ssh
 import { stringField, WorkbenchError } from '../wire.ts'
 
 type Agent = { session: Session }
+type AgentScope = { tools?: { restrict?(filter: { allow: string[] }): () => void } }
+type ScopedAgent = { ctx?: AgentScope }
 type Execution = { agent?: Agent; name: string; callId: string; signal: AbortSignal }
 type Tool = {
   name: string
@@ -15,11 +17,13 @@ type Tool = {
 }
 
 interface ChatServices {
+  on?(event: 'agent/created' | 'agent/disposed', listener: (event: { agent: Agent & ScopedAgent }) => void): () => void
   tools: {
     register(tool: Tool, options: { when(context: { agent: Agent }): boolean }): () => void
     guard(check: (execution: Execution) => string | undefined): () => void
+    definitions?(): readonly { name: string }[]
   }
-  agents: { get(sessionId: string): { status: string } | undefined }
+  agents: { get(sessionId: string): (ScopedAgent & { status: string }) | undefined }
   sandboxPolicy: {
     resolve(options: { session: Session }): { mode: string } | Promise<{ mode: string }>
   }
@@ -35,6 +39,7 @@ const TEXT_LIMIT = 32_000
 /** The local DSH session chooses one SSH workspace. The model cannot choose a host. */
 export class SshChat {
   private readonly bindings = new Map<string, Pick<SshConnection, 'id' | 'label' | 'root'>>()
+  private readonly restrictions = new Map<string, { scope: AgentScope; dispose(): void }>()
   private services?: ChatServices
 
   status(sessionId: string) {
@@ -47,14 +52,19 @@ export class SshChat {
   }
 
   select(sessionId: string, connectionId: string | null) {
-    if (!this.services) throw new WorkbenchError('ssh-chat-unavailable', '当前 DSH 没有提供 SSH 对话工具所需的接口。', 503)
+    const services = this.services
+    if (!services) throw new WorkbenchError('ssh-chat-unavailable', '当前 DSH 没有提供 SSH 对话工具所需的接口。', 503)
     if ((this.bindings.get(sessionId)?.id ?? null) === connectionId) return this.status(sessionId)
-    if (this.services.agents.get(sessionId)?.status === 'running') {
+    const agent = services.agents.get(sessionId)
+    if (agent?.status === 'running') {
       throw new WorkbenchError('ssh-chat-busy', '请等待当前回复结束后再切换 DSH 工作区。', 409)
     }
-    if (connectionId === null) this.bindings.delete(sessionId)
-    else {
+    if (connectionId === null) {
+      this.bindings.delete(sessionId)
+      this.releaseTools(sessionId)
+    } else {
       const { id, label, root } = getLiveSshConnection(sessionId, connectionId)
+      this.restrictTools(sessionId, agent?.ctx, services)
       this.bindings.set(sessionId, { id, label, root })
     }
     return this.status(sessionId)
@@ -99,15 +109,39 @@ export class SshChat {
       }
       return undefined
     })
+    const removeCreated = services.on?.('agent/created', ({ agent }) => {
+      if (this.bindings.has(agent.session.id)) this.restrictTools(agent.session.id, agent.ctx, services)
+    })
+    const removeDisposed = services.on?.('agent/disposed', ({ agent }) => {
+      if (this.restrictions.get(agent.session.id)?.scope === agent.ctx) this.releaseTools(agent.session.id)
+    })
     services.fileReferences.list = list
     this.services = services
     return () => {
       this.services = undefined
+      removeCreated?.()
+      removeDisposed?.()
+      for (const sessionId of this.restrictions.keys()) this.releaseTools(sessionId)
       this.bindings.clear()
       if (services.fileReferences.list === list) services.fileReferences.list = originalList
       removeGuard()
       removeTool()
     }
+  }
+
+  private restrictTools(sessionId: string, scope: AgentScope | undefined, services: ChatServices): void {
+    if (!scope?.tools?.restrict || this.restrictions.get(sessionId)?.scope === scope) return
+    const allow = [TOOL]
+    if (services.tools.definitions?.().some(tool => tool.name === 'todo_write')) allow.push('todo_write')
+    const dispose = scope.tools.restrict({ allow })
+    this.releaseTools(sessionId)
+    this.restrictions.set(sessionId, { scope, dispose })
+  }
+
+  private releaseTools(sessionId: string): void {
+    const restriction = this.restrictions.get(sessionId)
+    this.restrictions.delete(sessionId)
+    restriction?.dispose()
   }
 
   private relativePath(root: string, path: string): string {

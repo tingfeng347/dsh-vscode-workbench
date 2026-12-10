@@ -212,9 +212,10 @@ function ScmPanes({ split, stacked, hidden, children: [changes, graph] }: { spli
     try { localStorage.setItem(SCM_SPLIT_KEY, String(next)) } catch { /* Browser privacy settings may deny storage. */ }
   }
 
-  return <div ref={ref} className="dvw-scm-panes" hidden={hidden} data-split={split} data-stacked={stacked || undefined} style={split && height > 0 ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
+  const showDivider = !hidden && split && height > 0
+  return <div ref={ref} className="dvw-scm-panes" hidden={hidden} data-split={split} data-stacked={stacked || undefined} style={showDivider ? { '--dvw-scm-changes-height': `${changesHeight}px` } as CSSProperties : undefined}>
     {changes}
-    {split && height > 0 && <PanelResizer className="dvw-scm-resizer" label="拖动调整更改和图表的高度" orientation="horizontal"
+    {showDivider && <PanelResizer className="dvw-scm-resizer" label="拖动调整更改和图表的高度" orientation="horizontal"
       size={changesHeight} min={min} max={max} defaultSize={resizedPanelWidth(height / 2, 0, 0, 1, min, max)} direction={1} onResize={resize}/>}
     {graph}
   </div>
@@ -992,6 +993,8 @@ function Git(props: GitPanelProps & {
   message: string
   updateMessage(update: (previous: string) => string): void
   onDiscover(): Promise<void>
+  onClose?(): void
+  onCloseOthers?(): void
 }) {
   const { sessionId, repository } = props
   const repositoryPath = repository?.path
@@ -1186,6 +1189,8 @@ function Git(props: GitPanelProps & {
     { label:'显示 Git 输出', divider:true, run:()=>{void api<string>('git.action',{...scope,action:'output'}).then(setGitOutput).catch(error=>setActionError(gitActionErrorNotice('output',error)))} },
     { label:'打开提交消息编辑器',run:()=>setEditingMessage(true) },
     { label:'Git 工具',run:()=>openTools() },
+    ...(props.onClose ? [{ label: '关闭仓库', divider: true, disabled: busy, run: props.onClose }] : []),
+    ...(props.onCloseOthers ? [{ label: '关闭其他仓库', disabled: busy, run: props.onCloseOthers }] : []),
   ]
   const changesPane = !changesVisible || status === undefined ? null : <section className="dvw-scm-changes" data-expanded={repositoryExpanded}>
     <div className="dvw-scm-controls">
@@ -1253,7 +1258,17 @@ function Git(props: GitPanelProps & {
 
 const ExplorerView = memo(Explorer)
 const GitView = memo(function GitView(props: GitPanelProps) {
-  const [repositories, setRepositories] = useState<GitRepository[]>()
+  const [discoveredRepositories, setRepositories] = useState<GitRepository[]>()
+  const closedKey = `dvw:git-closed-repositories:${props.cwd ?? props.sessionId}`
+  const [closedRepositories, setClosedRepositories] = useState<Set<string>>(() => {
+    const saved = readActivityJSON(closedKey)
+    return new Set(Array.isArray(saved) ? saved.filter((path): path is string => typeof path === 'string') : [])
+  })
+  useEffect(() => {
+    try { localStorage.setItem(closedKey, JSON.stringify([...closedRepositories])) } catch { /* Storage may be unavailable; closing still works for this view. */ }
+  }, [closedKey, closedRepositories])
+  const repositories = discoveredRepositories?.filter(row => !closedRepositories.has(row.path))
+  const closed = discoveredRepositories?.filter(row => closedRepositories.has(row.path)) ?? []
   const [selected, setSelected] = useState<string>()
   const [sharedGraphExpanded, setSharedGraphExpanded] = useState(true)
   const [discoveryError, setDiscoveryError] = useState<string>()
@@ -1270,7 +1285,6 @@ const GitView = memo(function GitView(props: GitPanelProps) {
       if (controller.signal.aborted) return
       if (!Array.isArray(rows)) throw new Error('宿主未返回 Git 仓库列表。')
       setRepositories(rows)
-      setSelected(current => rows.find(row => row.path === current)?.path ?? rows[0]?.path)
     } catch (error) {
       if (!controller.signal.aborted) setDiscoveryError(error instanceof Error ? error.message : String(error))
     }
@@ -1282,6 +1296,19 @@ const GitView = memo(function GitView(props: GitPanelProps) {
   }, [discover, props.visible])
 
   const repository = repositories?.find(row => row.path === selected) ?? repositories?.[0]
+  const closeRepositories = (paths: string[]) => {
+    setClosedRepositories(current => new Set([...current, ...paths]))
+    setSelected(current => paths.includes(current ?? '') ? repositories?.find(row => !paths.includes(row.path))?.path : current)
+  }
+  const reopenRepositories = (paths: string[]) => {
+    setClosedRepositories(current => new Set([...current].filter(path => !paths.includes(path))))
+    setSelected(paths[0])
+  }
+  const repositoryActions = (path: string) => ({
+    onClose: () => closeRepositories([path]),
+    onCloseOthers: repositories !== undefined && repositories.length > 1
+      ? () => closeRepositories(repositories.filter(row => row.path !== path).map(row => row.path)) : undefined,
+  })
   const draftKey = repository?.path ?? '.'
   const updateMessage = (path: string, update: (previous: string) => string) => setDrafts(current => {
     const previous = current.get(path) ?? ''
@@ -1295,19 +1322,27 @@ const GitView = memo(function GitView(props: GitPanelProps) {
   return <>
     {props.visible && <>
       <div className="dvw-side-head dvw-scm-title"><strong>源代码管理</strong>
-        <button type="button" className="dvw-icon" title="刷新 Git 仓库" aria-label="刷新 Git 仓库" onClick={() => void discover()}><Icon name="refresh"/></button>
+        <div className="dvw-toolbar">
+          <button type="button" className="dvw-icon" title="刷新 Git 仓库" aria-label="刷新 Git 仓库" onClick={() => void discover()}><Icon name="refresh"/></button>
+          {closed.length > 0 && <ScmMenu label="仓库操作" commands={[{
+            label: '重新打开已关闭的仓库', children: [
+              { label: '全部仓库', run: () => reopenRepositories(closed.map(row => row.path)) },
+              ...closed.map((row, index) => ({ label: `${row.name}（${row.path}）`, divider: index === 0, run: () => reopenRepositories([row.path]) })),
+            ],
+          }]}/>}
+        </div>
       </div>
       {repositories === undefined && discoveryError === undefined && <div className="dvw-message" role="status">正在查找 Git 仓库…</div>}
       {discoveryError && <div className="dvw-error" role="alert">{discoveryError}</div>}
-      {repositories?.length === 0 && <div className="dvw-message">当前工作区没有 Git 仓库。</div>}
+      {repositories?.length === 0 && <div className="dvw-message" role="status">{closed.length > 0 ? '所有 Git 仓库均已关闭，可从“仓库操作”重新打开。' : '当前工作区没有 Git 仓库。'}</div>}
     </>}
-    {repositories !== undefined && repositories.length > 1 ? (
+    {repositories !== undefined && repositories.length > 0 && (discoveredRepositories?.length ?? 0) > 1 ? (
       <ScmPanes split={sharedGraphExpanded} hidden={!props.visible}>
         <div className="dvw-scm-repository-panels">
           {repositories.map(row => <section className="dvw-scm-repository" key={row.path} data-repository={row.path}
             data-active={row.path === repository?.path} aria-label={`Git 仓库：${row.name}（${row.path}）`}
             onPointerDownCapture={()=>setSelected(row.path)} onFocusCapture={()=>setSelected(row.path)}>
-            <Git {...props} repository={row} multipleRepositories section="changes"
+            <Git {...props} {...repositoryActions(row.path)} repository={row} multipleRepositories section="changes"
               statusSlot={row.path===repository?.path?props.statusSlot:null}
               message={drafts.get(row.path)??''} updateMessage={update=>updateMessage(row.path,update)} onDiscover={discover}/>
           </section>)}
@@ -1320,6 +1355,7 @@ const GitView = memo(function GitView(props: GitPanelProps) {
         </div>
       </ScmPanes>
     ) : repositories?.length !== 0 && <Git {...props} key={draftKey} section="all"
+      {...(repository ? repositoryActions(repository.path) : {})}
       visible={props.visible && (repositories !== undefined || discoveryError !== undefined)}
       repository={repository} message={drafts.get(draftKey) ?? ''} updateMessage={update=>updateMessage(draftKey,update)} onDiscover={discover}/>}
   </>
@@ -1950,7 +1986,9 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     const directReferences=typeof reference==='string'||'references' in reference
       ?undefined
       :Array.isArray(reference)?reference:[reference]
-    if(directReferences&&sessionId&&nativeConversationInput?.addReferences(sessionId,directReferences)){
+    const activeComposer=activeConversationRoot ? findDshComposer(activeConversationRoot) : null
+    const visibleComposer=activeComposer?.getAttribute('contenteditable')==='true' ? activeComposer : undefined
+    if(directReferences&&sessionId&&nativeConversationInput?.addReferences(sessionId,directReferences,visibleComposer)){
       // The official input shell is shared by every conversation surface. A
       // direct write avoids the resident/sidebar hand-off race and leaves the
       // left-hand conversation presentation untouched.

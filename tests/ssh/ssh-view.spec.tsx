@@ -88,7 +88,7 @@ it('shows the remote explorer heading and runs an explicit remote search', async
   const retry = document.querySelector<HTMLButtonElement>('[aria-label="重试读取工作区"]')
   expect(retry).not.toBeNull()
   await act(async () => retry!.click())
-  expect(document.querySelector('.dvw-ssh-tree-name')?.textContent).toBe('remote.ts')
+  expect(document.querySelector('.dvw-ssh-tree-section .dvw-tree > .dvw-tree-row .dvw-tree-name')?.textContent).toBe('remote.ts')
   const tree = document.querySelector<HTMLElement>('.dvw-ssh-tree-section')
 
 
@@ -527,7 +527,7 @@ it('downloads remote files and uploads drops to the directory under the pointer'
   document.body.append(node)
   root = createRoot(node)
   await act(async () => root!.render(<SSHView sessionId="s" visible isDirty={() => false} onOpen={() => {}} onAddToDsh={onAddToDsh} onDiff={() => {}} onChanged={() => {}} onTerminal={() => {}}/>))
-  const rows = document.querySelectorAll<HTMLElement>('.dvw-ssh-tree-row')
+  const rows = document.querySelectorAll<HTMLElement>('.dvw-ssh-tree-section [role="treeitem"]')
   expect(rows).toHaveLength(2)
   const href = vi.fn()
   const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { href(this.href) })

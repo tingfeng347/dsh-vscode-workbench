@@ -214,7 +214,7 @@ export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSourc
   const render = (path: string, depth: number): React.ReactNode[] => (rows.get(path) ?? []).flatMap(entry => {
     const isDirectory = entry.kind === 'directory'
     const open = expanded.has(entry.path)
-    const header = <div key={`${isDirectory ? 'd' : 'f'}:${entry.path}`} className="dvw-ssh-tree-row" style={{ paddingLeft: 8 + depth * 14 }} role="treeitem"
+    const header = <div key={`${isDirectory ? 'd' : 'f'}:${entry.path}`} className="dvw-tree-row" style={{ paddingLeft: 6 + depth * 13 }} role="treeitem"
       data-dvw-ssh-drop-directory={isDirectory ? entry.path : path}
       data-dvw-native-drop-target={isDirectory && dropDirectory === entry.path || undefined}
       aria-expanded={isDirectory ? open : undefined}
@@ -240,7 +240,7 @@ export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSourc
       onClick={() => isDirectory ? toggle(entry.path) : onOpen(remoteFileUri(connection.id, entry.path))}>
       <span className="dvw-chevron">{isDirectory ? <Icon name={open ? 'chevron-down' : 'chevron-right'}/> : null}</span>
       <FileIcon name={entry.name} directory={isDirectory} expanded={open}/>
-      <span className="dvw-ssh-tree-name" title={entry.path}>{entry.name}</span>
+      <span className="dvw-tree-name" title={entry.path}>{entry.name}</span>
       {loading.has(entry.path) && <span className="dvw-ssh-spinner" aria-label="正在读取目录"/>}
     </div>
     return isDirectory ? [header, ...(open ? [retry(entry.path), ...render(entry.path, depth + 1)] : [])] : [header]
@@ -263,7 +263,7 @@ export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSourc
       event.currentTarget.value = ''
       void upload(uploadDirectory.current, files)
     }}/>
-    <div ref={tree} className="dvw-ssh-tree" role="tree" aria-busy={loading.has('')} data-dvw-native-drop-target={dropDirectory === '' || undefined} onContextMenu={event => showMenu(event)}>
+    <div ref={tree} className="dvw-tree" role="tree" aria-busy={loading.has('')} data-dvw-native-drop-target={dropDirectory === '' || undefined} onContextMenu={event => showMenu(event)}>
       {rows.get('')?.length === 0 && <div className="dvw-ssh-empty">工作区为空</div>}
       {render('', 0)}
     </div>

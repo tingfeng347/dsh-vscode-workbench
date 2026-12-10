@@ -7,6 +7,10 @@ interface ReferenceOccurrence {
 
 interface ReferenceInputShell {
   readonly snapshot: { draft: string; occurrences: readonly ReferenceOccurrence[] }
+  readonly editor?: {
+    getRootElement(): HTMLElement | null
+    setRootElement(element: HTMLElement): void
+  }
   readonly actions: {
     captureInsertion(): { start: number; end: number; draftRev: number }
     insertText(text: string, span: { start: number; end: number; draftRev: number }): boolean
@@ -23,7 +27,7 @@ interface ConversationInputService {
 }
 
 export interface ConversationReferenceInput {
-  addReferences(sessionId: string, references: readonly DshReferenceInsert[]): boolean
+  addReferences(sessionId: string, references: readonly DshReferenceInsert[], visibleComposer?: HTMLElement): boolean
 }
 
 const referenceKey = (occurrence: ReferenceOccurrence) => `${occurrence.source}\0${occurrence.ref}`
@@ -38,12 +42,18 @@ export function createConversationReferenceInput(
 ): ConversationReferenceInput {
   const recentWrites = new WeakMap<ReferenceInputShell, Map<string, number>>()
   return {
-    addReferences(sessionId, references) {
+    addReferences(sessionId, references, visibleComposer) {
       if (references.length === 0) return true
       const conversation = getConversation() as ConversationInputService | undefined
       let shell: ReferenceInputShell | undefined
       try {
         shell = conversation?.input?.shell?.(sessionId)
+        // DSH shares one editor per session. A hidden composer can still own
+        // its DOM root after the workbench or sidebar takes over the view.
+        const editor = shell?.editor
+        if (visibleComposer?.isConnected && editor && editor.getRootElement() !== visibleComposer) {
+          editor.setRootElement(visibleComposer)
+        }
       } catch {
         return false
       }

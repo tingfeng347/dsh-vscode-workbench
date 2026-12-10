@@ -289,12 +289,19 @@ it('keeps overflowed project files reachable with visible scroll controls', asyn
 })
 
 it('attaches the SSH selector when DSH creates and replaces its composer status row', async () => {
-  document.body.innerHTML = '<div data-phase="active"><div data-conversation-scroll></div></div><div id="plugin"></div>'
+  document.body.innerHTML = '<div data-phase="active"><div data-conversation-scroll></div><div data-slot="conversation.composer.bar"></div></div><div id="plugin"></div>'
   const conversationRoot = document.querySelector<HTMLElement>('[data-phase]')!
   const root = createRoot(document.getElementById('plugin')!)
   try {
     await act(async () => root.render(<SshChatTarget conversationRoot={conversationRoot} sessionId="session" visible status={{ available: true }} onSelect={vi.fn()} onOpenSsh={vi.fn()}/>))
     expect(conversationRoot.querySelector('.dvw-ssh-chat-trigger')).toBeNull()
+    const dock = document.createElement('div')
+    dock.dataset.composerDock = ''
+    await act(async () => {
+      conversationRoot.querySelector('[data-slot="conversation.composer.bar"]')!.append(dock)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    })
+    expect(dock.querySelector('.dvw-ssh-chat-trigger')?.textContent).toBe('选择 SSH')
     const previous = document.createElement('div')
     previous.innerHTML = '<button aria-label="上下文已用 3%"></button>'
     await act(async () => {
@@ -311,8 +318,38 @@ it('attaches the SSH selector when DSH creates and replaces its composer status 
     expect(next.querySelector('.dvw-ssh-chat-trigger')?.textContent).toBe('选择 SSH')
     expect(conversationRoot.querySelectorAll('.dvw-ssh-chat-host')).toHaveLength(1)
     expect(previous.hasAttribute('data-dvw-ssh-chat-status')).toBe(false)
+    await act(async () => {
+      next.remove()
+      await new Promise(resolve => requestAnimationFrame(resolve))
+    })
+    expect(dock.querySelector('.dvw-ssh-chat-trigger')?.textContent).toBe('选择 SSH')
   } finally {
     await act(async () => root.unmount())
+  }
+})
+
+it('shows the SSH target in the composer and keeps selection errors in the menu', async () => {
+  document.body.innerHTML = '<div data-conversation><div><button aria-label="上下文已用 3%"></button></div></div><div id="plugin"></div>'
+  const conversationRoot = document.querySelector<HTMLElement>('[data-conversation]')!
+  const root = createRoot(document.getElementById('plugin')!)
+  const target = { id: 'remote', label: 'dev-box', root: '/workspace' }
+  const onSelect = vi.fn().mockRejectedValueOnce(new Error('当前回复正在运行'))
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ok: true, value: [target] })))
+  const render = (selected = false) => root.render(<SshChatTarget conversationRoot={conversationRoot} sessionId="s" visible
+    status={selected ? { available: true, connected: true, target } : { available: true }} onSelect={onSelect} onOpenSsh={vi.fn()}/>)
+  try {
+    await act(async () => render())
+    await act(async () => document.querySelector<HTMLButtonElement>('.dvw-ssh-chat-trigger')!.click())
+    const option = Array.from(document.querySelectorAll<HTMLButtonElement>('.dvw-ssh-chat-menu button')).find(button => button.textContent?.includes('dev-box'))!
+    await act(async () => option.click())
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('remote')
+    expect(document.querySelector('.dvw-ssh-chat-menu [role="alert"]')?.textContent).toBe('当前回复正在运行')
+    await act(async () => render(true))
+    expect(document.querySelector('.dvw-ssh-chat-trigger')?.textContent).toContain('dev-box')
+    expect(option.getAttribute('aria-checked')).toBe('true')
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
   }
 })
 

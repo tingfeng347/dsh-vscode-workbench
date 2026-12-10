@@ -13,7 +13,7 @@ export interface ScmCommand {
 
 export type GitChangesView = 'list' | 'tree'
 
-export function ScmMenu({ commands }: { commands: ScmCommand[] }) {
+export function ScmMenu({ commands, label = '更多操作' }: { commands: ScmCommand[]; label?: string }) {
   const [open, setOpen] = useState(false)
   const [group, setGroup] = useState('')
   const root = useRef<HTMLDivElement>(null)
@@ -82,8 +82,8 @@ export function ScmMenu({ commands }: { commands: ScmCommand[] }) {
   return <div className="dvw-scm-menu-anchor" ref={root} onBlur={event => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
   }}>
-    <button ref={trigger} className="dvw-icon" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded={open} onClick={() => { setGroup(''); setOpen(!open) }}>•••</button>
-    {open && <div className="dvw-scm-menu" ref={menu} role="menu" aria-label="更多操作" onKeyDown={keys}>{rows(commands)}</div>}
+    <button ref={trigger} className="dvw-icon" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => { setGroup(''); setOpen(!open) }}>•••</button>
+    {open && <div className="dvw-scm-menu" ref={menu} role="menu" aria-label={label} onKeyDown={keys}>{rows(commands)}</div>}
     {open && activeGroup?.children && <div key={group} className="dvw-scm-menu" ref={sub} role="menu" aria-label={group} onKeyDown={keys}>{rows(activeGroup.children)}</div>}
   </div>
 }

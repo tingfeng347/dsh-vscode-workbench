@@ -260,6 +260,7 @@ export function run(command: string, args: string[], cwd: string, timeout = PROC
   return new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { cwd, shell: false, windowsHide: true })
     let stdout = ''; let stderr = ''; let settled = false
+    let stoppedAtLimit = false
     const finish = (complete: () => void) => {
       if (settled) return
       settled = true
@@ -280,17 +281,21 @@ export function run(command: string, args: string[], cwd: string, timeout = PROC
     child.stdin.on('error', () => { /* Git can reject an input patch before reading it. */ })
     child.stdin.end(input)
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      if (settled) return
+      if (settled || stoppedAtLimit) return
       if (consume === undefined) { stdout += chunk; return }
       try {
-        if (consume(chunk)) finish(() => { child.kill(); resolvePromise({ stdout, stderr, code: 0 }) })
+        if (consume(chunk)) {
+          stoppedAtLimit = true
+          // Wait for close so the child releases its working directory on Windows.
+          child.kill()
+        }
       } catch (error) {
         finish(() => { child.kill(); reject(error) })
       }
     })
-    child.stderr.setEncoding('utf8').on('data', chunk => { if (!settled) stderr += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { if (!settled && !stoppedAtLimit) stderr += chunk })
     child.on('error', error => finish(() => reject(error)))
-    child.on('close', code => finish(() => resolvePromise({ stdout, stderr, code: code ?? 1 })))
+    child.on('close', code => finish(() => resolvePromise({ stdout, stderr, code: stoppedAtLimit ? 0 : code ?? 1 })))
   })
 }
 

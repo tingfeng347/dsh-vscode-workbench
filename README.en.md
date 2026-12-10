@@ -41,27 +41,14 @@ Installing from the DSH Plugins page or a marketplace enables the plugin automat
 | --- | --- |
 | Files and editing | Create, rename, move, delete, and drag files, with multi-selection, split panes, Monaco editing, and per-workspace layout restoration. Saves use revision checks and atomic writes. |
 | Workspace search and replace | Search with case, whole-word, regular-expression, and include or exclude path options. Preview and replace one match, one file, or all results. |
-| Git and file review | Manage multiple Git repositories in one workspace. Stage, commit, amend, push, and sync for each repository. Browse commit history in the graph and add changed lines from a side-by-side diff to a DSH conversation. |
+| Git source control | Automatically discovers root repositories, nested repositories, and Git worktrees in the workspace, then manages changes, commits, amendments, pushes, and sync per repository. Switch between a directory tree and a file list. With multiple repositories, choose the history from the Graph header; the graph loads 50 commits initially and continues in batches near the bottom. Drag the divider to resize or double-click it to reset, and the graph refreshes after a commit. Close the current repository or other repositories; the workspace remembers this state and lets you reopen them. Compare staged files with `HEAD` in the IDEA / PyCharm side-by-side view or switch to VS Code inline diffs, and add changed lines from a diff to a DSH conversation. |
 | Language intelligence and debugging | Install and restart language servers for completion, definitions, references, fixes, formatting, and Problems. The Debug panel supports breakpoints, stepping, call stacks, and variables. |
 | AI assistance | Use Off, Manual, or Automatic code completion. Review all or the latest AI changes by block, file, or batch, with optional auto-follow. |
 | Remote SSH development | Connect with an OpenSSH alias or address using ssh-agent, a private key, or a password. Edit, download, and drag and drop remote files. Use search and replace, Git, and the terminal. The SSH selector below the DSH composer switches between connected workspaces and supports remote file and line references. |
 | Documents and web pages | Preview Markdown, images, PDFs, Excel, Word, and PowerPoint in tabs, and open web links or local HTML in the built-in or system browser. |
 | Terminal and DSH chat | Use the official Harness terminal with multiple sessions, renaming, and splits. Add content from Explorer, the editor, the terminal, or Problems to a DSH draft. Open generated file links from the conversation. |
-| Workspaces, layout, and window | Manage workspaces and sessions, arrange the activity bar, sidebars, chat, terminal, themes, and font size. The editor supports half and quarter-screen drops; when files are open, chat leaves one quarter of the editor area available, and it can fill an empty editor area otherwise. Floating windows support dragging, resizing, fullscreen, and remembered geometry. |
-
-### Git source control
-
-- Source Control discovers the root repository, nested repositories, and Git worktrees in the workspace. Each repository displays its own changes and commit message. Use **More Actions** or the Git section of Workbench settings to switch between a file list and a directory tree.
-- When multiple repositories are open, use the picker in the **Graph** header to choose which history to view. The graph loads the first 50 commits, then loads 50 more at a time as you scroll near the bottom. Drag the divider between Changes and Graph to resize the panes, or double-click it to restore the default height. The graph refreshes after a commit.
-- Choose **Close Repository** or **Close Other Repositories** from a repository's **More Actions** menu. The workspace remembers closed repositories, which you can reopen from **Repository Actions** in the Source Control header.
-- Compare staged files with `HEAD`. Diffs use the IDEA / PyCharm side-by-side layout by default. You can switch to the VS Code inline layout in settings.
-
-### Conversations and layout
-
-- The workbench conversation panel and the DSH sidebar conversation can be opened independently. Use **Open conversation in editor** in the conversation header to open a session as an editor tab.
-- Select multiple files or folders in Explorer to add them to the current DSH draft together. Hold `Ctrl/Cmd` and click a file location in local terminal output to jump to it. You can also select terminal output and ask DSH from the context menu, or use **Ask DSH** beside a diagnostic in Problems to attach its message and location.
-- Conversation tabs, file tabs, and Explorer files can be dropped on any editor edge for half- or quarter-screen groups; dropping in the center moves the item into the current editor group.
-- The official browser and its start page remain in the official right sidebar instead of being redirected into workbench editor tabs. An empty editor group can open a workspace or be closed.
+| Conversations and layout | Open the workbench conversation panel and DSH sidebar conversation independently, or move a session into an editor tab. Multi-select files in Explorer to add them to the current draft together. Use `Ctrl/Cmd`-click on file locations in terminal output, ask DSH from selected terminal output, or attach a diagnostic from Problems. Drag conversations, file tabs, or Explorer entries to any editor edge for half- or quarter-screen groups, or to the center to move them into the current group. When files are open, chat leaves one quarter of the editor area available, and it can fill an empty editor area otherwise. The official browser and start page remain in the right sidebar. An empty editor group can open a workspace or be closed. |
+| Workspaces and windows | Manage workspaces and sessions, and arrange the activity bar, sidebars, conversation panel, terminal, theme, and font size. Floating windows support dragging, resizing, fullscreen, and remembered geometry. |
 
 ## Demo
 

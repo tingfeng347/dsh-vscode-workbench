@@ -21,6 +21,15 @@ describe('Workspace switcher data', () => {
     ])
   })
 
+  it('excludes archived sessions even when they remain in the workspace and session snapshots', () => {
+    const archivedWorkspaces = { ...workspaces, archivedSessionIds: ['s2'] }
+
+    expect(buildWorkspaceChoices(archivedWorkspaces, sessions, 's1').map(choice => [choice.id, choice.sessions.map(session => session.id)])).toEqual([
+      ['w1', ['s1']],
+      ['w2', []],
+    ])
+  })
+
   it('falls back to a placeholder for an untitled session', () => {
     expect(buildWorkspaceChoices({ items: [{ workspaceId: 'w', title: 't', path: '/w', sessionIds: ['s'] }] }, { ids: ['s'], byId: { s: {} } })[0]!.sessions[0]!.title).toBe('未命名会话')
   })

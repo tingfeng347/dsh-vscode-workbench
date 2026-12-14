@@ -18,6 +18,7 @@ interface SessionSummary {
 }
 interface WorkspacesSnapshot {
   items?: readonly { workspaceId: string; title: string; path: string; sessionIds: readonly string[] }[]
+  archivedSessionIds?: readonly string[]
   phase?: string
 }
 interface SessionsSnapshot {
@@ -44,11 +45,13 @@ export interface DshNavigation {
 /** Build display rows from the two snapshot stores, keeping DSH's own workspace and session order. */
 export function buildWorkspaceChoices(workspaces: WorkspacesSnapshot | undefined, sessions: SessionsSnapshot | undefined, activeSessionId?: string): WorkspaceChoice[] {
   if (workspaces?.items === undefined || sessions === undefined) return []
+  const archivedSessionIds = new Set(workspaces.archivedSessionIds)
   return workspaces.items.map(workspace => ({
     id: workspace.workspaceId,
     title: workspace.title,
     path: workspace.path,
     sessions: workspace.sessionIds.flatMap(id => {
+      if (archivedSessionIds.has(id)) return []
       const summary = sessions.byId[id]
       if (summary === undefined) return []
       return [{ id, title: summary.title ?? summary.projectionValues?.title ?? '未命名会话', blank: summary.blank === true, active: id === activeSessionId }]

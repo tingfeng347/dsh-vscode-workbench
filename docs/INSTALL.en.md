@@ -9,7 +9,7 @@ npm i -g @deepseek-ai/dsh@latest
 dsh plugin --profile web add dsh-vscode-workbench
 ```
 
-Harness `0.3.0-rc.2` requires Node.js `^24.22.3 || >=26.13.1`. The Plugins page, marketplace and CLI enable the workbench on first install. After a CLI install, start or restart `dsh web`.
+Harness `0.3.0-rc.2` requires Node.js `^24.22.3 || >=26.13.1`. The CLI enables the workbench on first install. Start or restart `dsh web`. If the Plugins page or marketplace offers **Enable now** after installation, click it. Open VS Code Workbench from the sidebar.
 
 If the entry is missing, check that the plugin is enabled on the Plugins page. On older versions of Harness, check `~/.dsh/profiles/web/package.json`. Add `dsh-vscode-workbench` to `dsh.profile.bundles` if missing, keeping the other entries, then restart.
 

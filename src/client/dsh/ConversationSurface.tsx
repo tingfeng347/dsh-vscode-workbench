@@ -1,4 +1,4 @@
-import { createContext, isValidElement, useContext, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, type ReactNode } from 'react'
 import { useNativeConversation, type NativeConversation } from './nativeConversation.ts'
 
 export const NATIVE_CONVERSATION_REQUEST_EVENT = 'dvw-workbench-native-conversation-request'
@@ -21,12 +21,11 @@ export function ConversationSurface({ children, sessionId, nativeConversation }:
   // Reference decorators can share a Lexical host, so their duplicate React
   // faces are isolated in CSS without unmounting either conversation body.
   const active = embedded === undefined || embedded.token === nativeSurface?.token
-  const scrollport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (embedded !== undefined && active && scrollport.current !== null) return nativeConversation.trackScroll(sessionId, scrollport.current)
-  }, [active, embedded, nativeConversation, sessionId])
-  if (!active) return null
-  if (!isValidElement(children) || !Object.hasOwn(children.props, 'data-conversation-scroll')) return children
-  const body = children as ReactElement<{ children?: ReactNode; ref?: typeof scrollport }>
-  return <>{embedded === undefined ? children : <body.type {...body.props} ref={scrollport}/>}</>
+    if (!embedded || !active) return
+    // Harness 0.3 wraps the scroll body in a slot outlet. Keep the owner's subtree and ref intact.
+    const scrollport = nativeSurface?.root.querySelector<HTMLElement>('[data-conversation-scroll]')
+    if (scrollport) return nativeConversation.trackScroll(sessionId, scrollport)
+  }, [active, embedded, nativeConversation, nativeSurface, sessionId])
+  return active ? children : null
 }

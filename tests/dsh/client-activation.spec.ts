@@ -10,6 +10,9 @@ import { installStyles } from '../../src/client/workbench/styles.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
+// The published /client bundle needs Harness's browser loader. Use the same SlotCore source in jsdom.
+vi.mock('@deepseek-ai/dsh-client-ui-slots/client', () => import('@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'))
+
 vi.mock('@deepseek-ai/dsh-api-terminal-controller/client', () => ({
   ClientTerminals: class { retainTabs() {} },
 }))
@@ -18,6 +21,8 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
   const client = await import('../../src/client/index.tsx')
   const ctx = new Context()
   const sidebar = { openResource() {}, openResourceIn() {}, mounted: { getSnapshot: () => undefined }, openTabs: { getSnapshot: () => [] } }
+  const openWorkspace = vi.fn(async (_id: string, adopt: (id: string) => void) => adopt('next'))
+  ctx.reflect.provide('uiWorkspace', { openWorkspace })
   const tabDisposer = vi.fn()
   const registerTab = vi.fn(() => tabDisposer)
   ctx.reflect.provide('layout', { selectPanel() {} })
@@ -31,6 +36,7 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
     'sidebar.panellist': { kind: 'list', scope: 'root' },
     'shell.overlay': { kind: 'list', scope: 'root' },
     'contextMenu.icon': { kind: 'keyed', scope: 'root', inline: true },
+    'conversation.session.header': { kind: 'single', scope: 'session' },
     'conversation.session.header.utilities': { kind: 'list', scope: 'session' },
     'conversation.hero.frame': { kind: 'hoc', scope: 'root' },
     'sidebar.right.pane.tab': { kind: 'keyed', scope: 'session' },
@@ -39,6 +45,9 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
   } } as never, () => null)
   try {
     if (order === 'before') declareShell()
+    ctx.slots.inject('conversation.session.header', () => ctx.slots.register({
+      name: 'conversation.session.header', inject: () => ({}),
+    } as never, () => null))
     const fiber = ctx.plugin(client)
     await fiber.await()
     if (order === 'after') declareShell()
@@ -50,7 +59,17 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
     expect(ctx.slots.entries('conversation.session.header.utilities').map(entry => entry.options.id)).toContain('dsh-vscode-workbench-conversation-actions')
     expect(registerTab).toHaveBeenCalledWith(expect.objectContaining({ kind: 'dvw-conversation', keepMounted: true }))
     const conversation = ctx.slots.entries('sidebar.right.pane.tab')
-    expect(conversation.map(entry => entry.options.key)).toEqual([])
+    expect(conversation.map(entry => entry.options.key)).toEqual(['dsh-vscode-workbench/conversation'])
+    const injected = conversation[0]!.inject?.('s' as never, {} as never) as {
+      onWorkspaceSelected(id: string, adopt: (sessionId: string) => void): Promise<void>
+    }
+    const adopt = vi.fn()
+    await injected.onWorkspaceSelected('workspace', adopt)
+    expect(openWorkspace).toHaveBeenCalledWith('workspace', adopt)
+    expect(adopt).toHaveBeenCalledWith('next')
+    openWorkspace.mockRejectedValueOnce(new Error('workspace unavailable'))
+    await expect(injected.onWorkspaceSelected('missing', adopt)).rejects.toThrow('workspace unavailable')
+    expect(adopt).toHaveBeenCalledOnce()
     expect(ctx.slots.entries('conversation.hero.frame').map(entry => entry.options.id)).toContain('dsh-vscode-workbench/conversation')
 
     const toolbarEntry = ctx.slots.entries('conversation.session.header.utilities')[0]!

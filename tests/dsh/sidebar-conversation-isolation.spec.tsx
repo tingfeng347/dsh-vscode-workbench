@@ -18,6 +18,8 @@ it('attaches the sidebar conversation without asking the workbench to switch its
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
+  const onWorkspaceSelected = vi.fn()
+  const renderFactorySlot = vi.fn((_name: string, _input: unknown) => createElement('div', { 'data-sidebar-conversation-body': '' }))
   const props = {
     sessionId: 's',
     service: {},
@@ -30,7 +32,8 @@ it('attaches the sidebar conversation without asking the workbench to switch its
     useConversation: <T,>(selector: (conversation: { activeTargets: Set<string> }) => T) =>
       selector({ activeTargets: new Set<string>() }),
     useStore: <T,>(selector: (store: { view: string }) => T) => selector({ view: 'conversation' }),
-    renderFactorySlot: () => createElement('div', { 'data-sidebar-conversation-body': '' }),
+    renderFactorySlot,
+    onWorkspaceSelected,
     useConversationViews: () => [],
     useEntryPins: () => [],
     useEntryActions: () => false,
@@ -40,6 +43,7 @@ it('attaches the sidebar conversation without asking the workbench to switch its
   try {
     await act(async () => root.render(createElement(ConversationSidebarTab, props as never)))
     expect(attach).toHaveBeenCalledOnce()
+    expect(renderFactorySlot.mock.calls[0]?.[1]).toMatchObject({ variant: 'embedded', hero: true, onWorkspaceSelected })
     expect(request).not.toHaveBeenCalled()
   } finally {
     await act(async () => root.unmount())

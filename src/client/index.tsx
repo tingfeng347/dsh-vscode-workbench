@@ -40,7 +40,7 @@ import { SidebarConversationHeader } from './dsh/SidebarConversationHeader.tsx'
 import { ConversationActionVisibilitySettings } from './dsh/ConversationActionVisibilitySettings.tsx'
 import { getConversationActionVisibility, subscribeConversationActionVisibility, visibleConversationToolbarActions } from './dsh/conversationActionVisibility.ts'
 import { createConversationReferenceInput } from './dsh/conversationReferenceInput.ts'
-import type { ConversationSessionHeaderInjected, ConversationStore } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ConversationSessionHeaderInjected, ConversationStore, WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 export type { BottomPanelContribution, BottomPanelProps, VscodeWorkbench, WorkbenchCommand, WorkbenchSnapshot, WorkbenchView } from './workbench/service.ts'
 
@@ -99,8 +99,8 @@ function ConversationHeaderUtilities({ sessionId, service, nativeConversation }:
   </>
 }
 
-export function ConversationSidebarTab({ sessionId, useTabInfo, useSession, useSessions, useConversation, useStore, renderFactorySlot, useConversationViews, useEntryPins, useEntryActions, selectView, setPinned, ...services }:
-  PropsRuntime<'sidebar.right.pane.tab'> & PropsRenderFactories & PropsStore<ConversationStore> & ConversationToolbarServices & ConversationHeaderInjectedProps) {
+export function ConversationSidebarTab({ sessionId, onWorkspaceSelected, useTabInfo, useSession, useSessions, useConversation, useStore, renderFactorySlot, useConversationViews, useEntryPins, useEntryActions, selectView, setPinned, ...services }:
+  PropsRuntime<'sidebar.right.pane.tab'> & PropsRenderFactories & PropsStore<ConversationStore> & ConversationToolbarServices & ConversationHeaderInjectedProps & { onWorkspaceSelected: WorkspaceSelectedHandler }) {
   const { tab, panel } = useTabInfo()
   const root = useRef<HTMLDivElement>(null)
   const owner = useRef({ sessionId, token: Symbol() })
@@ -125,7 +125,7 @@ export function ConversationSidebarTab({ sessionId, useTabInfo, useSession, useS
   return <div ref={root} className="dvw-native-conversation" data-dvw-native-conversation={tab.visible ? 'visible' : 'hidden'}>
     {tab.visible && <EmbeddedConversation.Provider value={owner.current}>
       {!hero && <SidebarConversationHeader sessionId={sessionId} title={title} activeView={activeView} useConversationViews={useConversationViews} useEntryPins={useEntryPins} useEntryActions={useEntryActions} selectView={selectView} setPinned={setPinned}/>}
-      {renderFactorySlot(NATIVE_CONVERSATION_FACTORY, { variant: 'embedded', phase, hero }, {
+      {renderFactorySlot(NATIVE_CONVERSATION_FACTORY, { variant: 'embedded', phase, hero, onWorkspaceSelected }, {
         fallback: <div className="dvw-message">当前 Harness 版本无法加载对话正文。</div>,
       })}
     </EmbeddedConversation.Provider>}
@@ -167,6 +167,12 @@ export function apply(ctx: ClientContext): void {
     nativeConversation,
     menus: (ctx as unknown as { get?(name: string): unknown }).get?.('contextMenus') as DshConversationMenus | undefined,
   })
+  // Like the main conversation, let Harness adopt the draft while both sessions are retained.
+  const onWorkspaceSelected: WorkspaceSelectedHandler = async (workspaceId, adopt) => {
+    const workspace = ctx.get('uiWorkspace') as { openWorkspace: WorkspaceSelectedHandler } | undefined
+    if (!workspace) throw new Error('DSH 工作区服务不可用')
+    await workspace.openWorkspace(workspaceId, adopt)
+  }
   if (rightSidebar.openTabs !== undefined) {
     ctx.effect(() => ctx.sidebarRightTabs.register({
       id: NATIVE_CONVERSATION_PROVIDER,
@@ -189,6 +195,7 @@ export function apply(ctx: ClientContext): void {
         inject: (sessionId: string, boundActions: unknown) => ({
           ...(officialHeader.inject as unknown as (id: string, actions: unknown) => ConversationSessionHeaderInjected)(sessionId, boundActions),
           ...toolbarServices(),
+          onWorkspaceSelected,
         }),
       }, ConversationSidebarTab)
     })

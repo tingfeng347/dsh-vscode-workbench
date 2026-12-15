@@ -73,7 +73,7 @@ function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDis
   const [searching, setSearching] = useState<typeof criteria>()
   const [replacing, setReplacing] = useState(false)
   const busy = searching === criteria || replacing
-  const search = useRef<AbortController>()
+  const search = useRef<AbortController>(undefined)
   const writing = useRef(false)
   useLayoutEffect(() => () => {
     search.current?.abort()

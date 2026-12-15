@@ -209,7 +209,7 @@ button.dvw-bottom-title{cursor:pointer}.dvw-bottom-title:hover,.dvw-bottom-title
 [data-dvw-conversation-panel=""] [data-conversation-content] pre{font-size:12px}
 [data-dvw-conversation-editor]{position:absolute;inset:0}
 .dvw-native-conversation{display:flex;flex-direction:column;width:100%;height:100%;min-height:0;min-width:0;overflow:hidden}.dvw-native-conversation-header{position:relative;display:flex;flex-direction:column;flex:none;min-width:0;padding:10px 20px 0;border-bottom:1px solid var(--dsw-alias-border-l3,#333)}
-.dvw-native-conversation>[data-conversation-content]{flex:1;min-height:0}
+.dvw-native-conversation>[data-conversation-content],.dvw-native-conversation>[data-slot-factory="conversation.content"]>[data-conversation-content]{flex:1;min-height:0}
 .dvw-sidebar-conversation-title-row{display:flex;align-items:center;gap:12px;min-height:36px}
 .dvw-sidebar-conversation-title{display:flex;align-items:center;gap:20px;min-width:0;flex:1}
 .dvw-sidebar-conversation-title-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,#222)}

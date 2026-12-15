@@ -257,7 +257,7 @@ export function DshReviewActions(props: {
 }) {
   const [host, setHost] = useState<HTMLElement>()
   const fileList = useRef<HTMLDivElement>(null)
-  const pageTarget = useRef<number>()
+  const pageTarget = useRef<number>(undefined)
   const [fileScroll, setFileScroll] = useState({ left: false, right: false })
   const updateFileScroll = useCallback(() => {
     const list = fileList.current

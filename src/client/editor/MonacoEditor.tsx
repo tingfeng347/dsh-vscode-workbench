@@ -246,10 +246,10 @@ export function MonacoDiffEditor(props: {
   const overview = useRef<HTMLInputElement>(null)
   const marks = useRef<HTMLDivElement>(null)
   const preview = useRef<HTMLDivElement>(null)
-  const linked = useRef<ReturnType<typeof connectGitSplit>>()
+  const linked = useRef<ReturnType<typeof connectGitSplit>>(undefined)
   const splitPanes = useRef<import('monaco-editor').editor.IStandaloneCodeEditor[]>([])
-  const editor = useRef<DiffEditor>()
-  const lineBlame = useRef<ReturnType<typeof createGitLineBlame>>()
+  const editor = useRef<DiffEditor>(undefined)
+  const lineBlame = useRef<ReturnType<typeof createGitLineBlame>>(undefined)
   const ribbonStyle = props.style === 'ribbon'
   const parallax = ribbonStyle && props.mode === 'split'
   const [foldPreference, setFoldPreference] = useState<boolean>()
@@ -607,12 +607,12 @@ export interface MonacoReviewProps {
 }
 
 export function MonacoEditor(props: { uri: string; value: string; viewScope?: string; readOnly?: boolean; theme: MonacoColorScheme; line?: number; endLine?: number; column?: number; fontSize?: number; minimap?: boolean; highlight?: string; focusOnReveal?: boolean; review?: MonacoReviewProps; blame?: { sessionId: string; path: string; revision: string; dirty: boolean }; breakpoints?: number[]; pausedLine?: number; onToggleBreakpoint?(line: number): void; aiCompletion?: InlineCompletionSettings; onCompletionError?(message: string): void; onChange(value: string): void; onSave(): void; onAddToDsh?(selection?: EditorSelection): void }) {
-  const inlineCompletion = useRef<{ dispose(): void }>()
+  const inlineCompletion = useRef<{ dispose(): void }>(undefined)
   const root = useRef<HTMLDivElement>(null)
-  const editor = useRef<import('monaco-editor').editor.IStandaloneCodeEditor>()
-  const lineBlame = useRef<ReturnType<typeof createGitLineBlame>>()
-  const decorations = useRef<import('monaco-editor').editor.IEditorDecorationsCollection>()
-  const reviewDecorations = useRef<import('monaco-editor').editor.IEditorDecorationsCollection>()
+  const editor = useRef<import('monaco-editor').editor.IStandaloneCodeEditor>(undefined)
+  const lineBlame = useRef<ReturnType<typeof createGitLineBlame>>(undefined)
+  const decorations = useRef<import('monaco-editor').editor.IEditorDecorationsCollection>(undefined)
+  const reviewDecorations = useRef<import('monaco-editor').editor.IEditorDecorationsCollection>(undefined)
   const reviewZoneIds = useRef<string[]>([])
   const reviewWidgets = useRef<Array<import('monaco-editor').editor.IContentWidget>>([])
   const reviewLineIds = useRef(new Map<number, string>())

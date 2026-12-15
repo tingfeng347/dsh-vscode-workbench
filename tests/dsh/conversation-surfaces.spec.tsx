@@ -125,3 +125,27 @@ it('keeps resident and sidebar frames mounted together for the same session', as
     document.body.replaceChildren()
   }
 })
+
+it.each([false, true])('tracks the embedded scroll body with a Harness slot outlet: %s', async wrapped => {
+  const sidebar = { active: () => undefined, mounted: { getSnapshot: () => undefined } }
+  const conversation = new NativeConversation(sidebar as never, {} as never)
+  const track = vi.spyOn(conversation, 'trackScroll').mockReturnValue(() => {})
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const token = Symbol('sidebar')
+  const release = conversation.attach('s' as never, host, false, token, 'conversation' as never)
+  const body = <div data-conversation-scroll=""/>
+  try {
+    await act(async () => root.render(
+      <EmbeddedConversation.Provider value={{ sessionId: 's', token }}>
+        <ConversationSurface sessionId="s" nativeConversation={conversation}>
+          {wrapped ? <div data-slot-children="conversation.hero.frame">{body}</div> : body}
+        </ConversationSurface>
+      </EmbeddedConversation.Provider>,
+    ))
+    expect(track).toHaveBeenCalledWith('s', host.querySelector('[data-conversation-scroll]'))
+  } finally {
+    await act(async () => root.unmount())
+    release()
+  }
+})

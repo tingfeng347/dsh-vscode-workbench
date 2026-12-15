@@ -30,9 +30,9 @@ export function SSHRemoteTerminalPanel({ sessionId, colorScheme, visible }: Bott
   const [error, setError] = useState<string>()
   const [revision, setRevision] = useState(0)
   const host = useRef<HTMLDivElement>(null)
-  const fit = useRef<FitAddon>()
-  const terminal = useRef<Terminal>()
-  const socket = useRef<WebSocket>()
+  const fit = useRef<FitAddon>(undefined)
+  const terminal = useRef<Terminal>(undefined)
+  const socket = useRef<WebSocket>(undefined)
 
   useEffect(() => {
     const accept = (event: Event) => {

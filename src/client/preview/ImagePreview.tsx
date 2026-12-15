@@ -11,7 +11,7 @@ function LoadedImage({ src, path, view }: { src: string; path: string; view?: Pr
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [width, setWidth] = useState(0)
   const [attempt, setAttempt] = useState(0)
-  const pan = useRef<{ x: number; y: number; left: number; top: number; node: HTMLElement }>()
+  const pan = useRef<{ x: number; y: number; left: number; top: number; node: HTMLElement }>(undefined)
   const endPan = (event: PointerEvent<HTMLImageElement>) => {
     pan.current = undefined
     event.currentTarget.removeAttribute('data-panning')

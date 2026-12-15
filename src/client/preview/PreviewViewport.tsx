@@ -34,7 +34,7 @@ export function PreviewViewport({ width, view, children }: {
   const scale = preference ?? fit
   const minimumScale = Math.min(0.5, fit, scale)
   const currentScale = useRef(scale)
-  const pinchTimer = useRef<ReturnType<typeof setTimeout>>()
+  const pinchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const restored = useRef(false)
 
   const showScale = useCallback((next: number, clientX?: number, clientY?: number) => {

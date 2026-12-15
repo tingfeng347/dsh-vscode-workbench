@@ -289,7 +289,7 @@ export function tabScrollLeft(scrollLeft:number,viewport:{left:number;right:numb
 /** Invoke `fn` at most once per `ms` after the latest call, always running the freshest callback. */
 function useDebouncedCallback(fn: () => void, ms: number): () => void {
   const fnRef = useRef(fn); fnRef.current = fn
-  const timer = useRef<ReturnType<typeof setTimeout>>()
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
   return useCallback(() => { clearTimeout(timer.current); timer.current = setTimeout(() => fnRef.current(), ms) }, [ms])
 }
@@ -418,7 +418,7 @@ function visibleTreeEntries(tree: Element | null | undefined): FileEntry[] {
 function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, selectedPaths, selectedEntries, statuses, onToggle, onSelect, onContextSelect, onCreate, onDelete, onRenamed, onOpen, onOpenSource, onChange, onUpload, onAddToDsh, creating, onCreatingChange, onCreatingCancel, onCreatingSubmit }: TreeProps & { creating?: CreatingEntry; onCreatingChange(value: string): void; onCreatingCancel(): void; onCreatingSubmit(): void }) {
   const [rows, setRows] = useState<FileEntry[]>([]); const [error, setError] = useState<string>(); const [dropTarget, setDropTarget] = useState(false); const [context, setContext] = useState<{ entry: FileEntry; x: number; y: number }>(); const [renaming, setRenaming] = useState<{ path: string; value: string }>()
   useEffect(() => { setContext(undefined); setRenaming(undefined) }, [showHidden])
-  const listing = useRef<AbortController>()
+  const listing = useRef<AbortController>(undefined)
   const load = useCallback(() => {
     listing.current?.abort()
     const controller = listing.current = new AbortController()
@@ -477,7 +477,7 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
 
 function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void }) {
   // The row the user last clicked, which the Explorer shortcut adds to the DSH chat.
-  const lastEntry = useRef<{ path: string; directory: boolean }>()
+  const lastEntry = useRef<{ path: string; directory: boolean }>(undefined)
   // Like DSH's workspace directory browser, this client-side filter resets on each open.
   const [showHidden, setShowHidden] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set()); const [statuses, setStatuses] = useState<Map<string, string>>(new Map()); const [dropTarget, setDropTarget] = useState(false); const [selectedDirectory, setSelectedDirectory] = useState(''); const [creating, setCreating] = useState<CreatingEntry>(); const picker = useRef<HTMLInputElement>(null)
@@ -495,9 +495,9 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
   }, [context])
   // A saved tree can hold dozens of directories; expanding them all at once starts that many
   // directory reads before anything is on screen. Replay them shallowest-first, two at a time.
-  const restoreTimer = useRef<ReturnType<typeof setTimeout>>()
+  const restoreTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const restoreQueue = useRef<string[][]>([])
-  const lastUserToggle = useRef<number>()
+  const lastUserToggle = useRef<number>(undefined)
   useEffect(() => {
     if (!props.cwd) return
     clearTimeout(restoreTimer.current)
@@ -936,7 +936,7 @@ function GraphContinuation({row}:{row:GraphRow}) {
 
 export function CommitGraph({ sessionId, repository, commits, expanded, files, onToggle, onOpenFile, hasMore, loading, onLoadMore }: { sessionId?: string; repository?: string; commits: GitCommit[]; expanded?: string; files: Map<string,GitCommitFile[]>; onToggle(commit:GitCommit):void; onOpenFile(commit:GitCommit,file:GitCommitFile):void; hasMore?: boolean; loading?: boolean; onLoadMore?():void }) {
   const [hover, setHover] = useState<{ hash: string; anchor: HTMLElement }>()
-  const timer = useRef<ReturnType<typeof setTimeout>>()
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const cancelTimer = () => clearTimeout(timer.current)
   const closeHover = () => { cancelTimer(); setHover(undefined) }
   const leave = () => { cancelTimer(); timer.current = setTimeout(closeHover, 180) }
@@ -1030,7 +1030,7 @@ function Git(props: GitPanelProps & {
   const [commits,setCommits]=useState<GitCommit[]>([]); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:section==='graph'||!props.multipleRepositories});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
   useEffect(()=>{if(section==='graph')props.onGraphExpandedChange?.(expanded.graph)},[expanded.graph,props.onGraphExpandedChange,section])
   const [branchMenuLocation, setBranchMenuLocation] = useState<'panel' | 'status'>('panel')
-  const generation = useRef<AbortController>()
+  const generation = useRef<AbortController>(undefined)
   useEffect(() => () => generation.current?.abort(), [])
   const [repositoryExpanded, setRepositoryExpanded] = useState(true)
   const tree = props.changesView === 'tree'
@@ -1272,7 +1272,7 @@ const GitView = memo(function GitView(props: GitPanelProps) {
   const [selected, setSelected] = useState<string>()
   const [sharedGraphExpanded, setSharedGraphExpanded] = useState(true)
   const [discoveryError, setDiscoveryError] = useState<string>()
-  const discovery = useRef<AbortController>()
+  const discovery = useRef<AbortController>(undefined)
   const [drafts, setDrafts] = useState(() => new Map<string, string>())
   const { sessionId } = props
   const discover = useCallback(async () => {
@@ -1464,7 +1464,7 @@ export function Workbench({ service, browser, rightSidebar, nativeConversation, 
     setPreferredDiffMode(mode)
     try { localStorage.setItem(GIT_DIFF_MODE_KEY, mode) } catch { /* Browser privacy settings may deny storage. */ }
   }
-  const [dshTabActive,setDshTabActive]=useState(hostDshPanelId!==undefined); const [dshTabId,setDshTabId]=useState<string|undefined>(hostDshPanelId); const dshPanelId=dshTabId; const [error,setError]=useState<string>(); const [panelHeight,setPanelHeight]=useState(260); const [sideWidth,setSideWidth]=useState(210); const [primarySideVisible,setPrimarySideVisible]=useState(()=>localStorage.getItem('dvw:primary-side-visible')!=='closed');const [statusVisible,setStatusVisible]=useState(()=>localStorage.getItem('dvw:status-bar-visible')!=='closed');const settingsNode=useSyncExternalStore(settingsHost.subscribe,settingsHost.getSnapshot);const settingsOpen=settingsNode!==undefined;const [chatWidth,setChatWidth]=useState(()=>clampChatWidth(Number(localStorage.getItem('dvw:dsh-chat-width'))||DSH_CHAT_DEFAULT_WIDTH));const [chatVisible,setChatVisible]=useState(()=>localStorage.getItem('dvw:dsh-chat-visible')!=='closed');const [outlineVisible,setOutlineVisible]=useState(()=>localStorage.getItem('dvw:outline')!=='closed');const [tsIntellisense,setTsIntellisense]=useState(tsIntellisenseEnabled);const [tsIndex,setTsIndex]=useState<{state:'idle'|'loading'|'ready'|'error';files?:number;truncated?:boolean;error?:string}>({state:'idle'});const [lspServers,setLspServers]=useState<LspServerStatus[]>([]);const [lspBusy,setLspBusy]=useState<string>();const [lspError,setLspError]=useState('');const lspManager=useRef<LspManager>();const lspDocuments=useRef<LspWorkspaceDocuments>()
+  const [dshTabActive,setDshTabActive]=useState(hostDshPanelId!==undefined); const [dshTabId,setDshTabId]=useState<string|undefined>(hostDshPanelId); const dshPanelId=dshTabId; const [error,setError]=useState<string>(); const [panelHeight,setPanelHeight]=useState(260); const [sideWidth,setSideWidth]=useState(210); const [primarySideVisible,setPrimarySideVisible]=useState(()=>localStorage.getItem('dvw:primary-side-visible')!=='closed');const [statusVisible,setStatusVisible]=useState(()=>localStorage.getItem('dvw:status-bar-visible')!=='closed');const settingsNode=useSyncExternalStore(settingsHost.subscribe,settingsHost.getSnapshot);const settingsOpen=settingsNode!==undefined;const [chatWidth,setChatWidth]=useState(()=>clampChatWidth(Number(localStorage.getItem('dvw:dsh-chat-width'))||DSH_CHAT_DEFAULT_WIDTH));const [chatVisible,setChatVisible]=useState(()=>localStorage.getItem('dvw:dsh-chat-visible')!=='closed');const [outlineVisible,setOutlineVisible]=useState(()=>localStorage.getItem('dvw:outline')!=='closed');const [tsIntellisense,setTsIntellisense]=useState(tsIntellisenseEnabled);const [tsIndex,setTsIndex]=useState<{state:'idle'|'loading'|'ready'|'error';files?:number;truncated?:boolean;error?:string}>({state:'idle'});const [lspServers,setLspServers]=useState<LspServerStatus[]>([]);const [lspBusy,setLspBusy]=useState<string>();const [lspError,setLspError]=useState('');const lspManager=useRef<LspManager>(undefined);const lspDocuments=useRef<LspWorkspaceDocuments>(undefined)
   const [lspRuntime,setLspRuntime]=useState<Record<string,LspRuntimeStatus|undefined>>({})
   const [lspDiagnostics,setLspDiagnostics]=useState<Record<string,Problem[]>>({})
   const [builtinProblems,setBuiltinProblems]=useState<Problem[]>([])
@@ -1476,7 +1476,7 @@ export function Workbench({ service, browser, rightSidebar, nativeConversation, 
   const lspMounted=useRef(true)
   const installedTypeScript=lspServers.some(server=>server.id==='typescript'&&server.installed)
   const [renamePreview,setRenamePreview]=useState<RenamePreviewFile[]>()
-  const renameDecision=useRef<(apply:boolean)=>void>()
+  const renameDecision=useRef<(apply:boolean)=>void>(undefined)
   const [pendingReference,setPendingReference]=useState<{resource:Uri;line?:number;column?:number}>()
   const problems=useMemo(()=>[...Object.values(lspDiagnostics).flat(),...builtinProblems],[lspDiagnostics,builtinProblems])
   lspScope.current={sessionId,pythonPath:pythonPath||lspServers.find(server=>server.id==='python')?.pythonPath||''}
@@ -1485,8 +1485,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const [conversationNavigation,setConversationNavigation]=useState(()=>storedValue('dvw:conversation-navigation')!=='off')
   const nativeSidebar=useNativeSidebar(rightSidebar,sessionId,snapshot.visible)
   const dismissNativeSidebar=nativeSidebar.dismiss
-  const browserRequest=useRef<AbortController>()
-  const browserScope=useRef<AbortController>()
+  const browserRequest=useRef<AbortController>(undefined)
+  const browserScope=useRef<AbortController>(undefined)
   const nativeSidebarRef=useRef(nativeSidebar);nativeSidebarRef.current=nativeSidebar
   useEffect(()=>{
     const scope=new AbortController();browserScope.current=scope
@@ -1518,7 +1518,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     window.addEventListener('dvw-workbench-native-conversation-request',request)
     return()=>window.removeEventListener('dvw-workbench-native-conversation-request',request)
   },[])
-  const conversationFocus=useRef<{ sessionId: string; target: 'editor' | 'sidebar' }>()
+  const conversationFocus=useRef<{ sessionId: string; target: 'editor' | 'sidebar' }>(undefined)
   const presentNativeSidebar=nativeSidebar.present
   useLayoutEffect(()=>{
     if(snapshot.visible&&sidebarConversationShown&&!sidebarConversation.floating
@@ -1710,7 +1710,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   },[snapshot.visible,sidebarConversationShown,conversationTabGroup,removeConversationTab])
   useEffect(() => { setConversationTab(undefined) }, [sessionId, cwd])
   const tabListRef=useRef<HTMLDivElement>(null)
-  const workspaceRequests=useRef(new WorkspaceRequestScope());const loadedWorkspace=useRef<{cwd:string;name:string}>();const loadingTabs=useRef(new Map<string, symbol>())
+  const workspaceRequests=useRef(new WorkspaceRequestScope());const loadedWorkspace=useRef<{cwd:string;name:string}>(undefined);const loadingTabs=useRef(new Map<string, symbol>())
   const dshDark = useDshDarkTheme()
   const [theme, setTheme] = useState<WorkbenchTheme>(() => {
     const saved = storedValue('dvw:theme')
@@ -1733,8 +1733,8 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const [reviewSnapshot,setReviewSnapshot]=useState<AiReviewSnapshot>(()=>reviewController?.getSnapshot()??{changes:[],conflicts:{},busy:false,loading:false,working:false})
   const reviewFollowRef=useRef(false);reviewFollowRef.current=reviewFollowing
   const reviewSeenIds=useRef(new Set<string>())
-  const reviewFollowCandidate=useRef<ReviewChange>()
-  const reviewFollowTimer=useRef<ReturnType<typeof setTimeout>>()
+  const reviewFollowCandidate=useRef<ReviewChange>(undefined)
+  const reviewFollowTimer=useRef<ReturnType<typeof setTimeout>>(undefined)
   const reviewInteractionAt=useRef(Date.now())
   const reviewRunFollowRef=useRef<() => Promise<void>>(async()=>{})
   useEffect(()=>{localStorage.setItem('dvw:ai-review',reviewEnabled?'on':'off')},[reviewEnabled])
@@ -1787,7 +1787,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   }, [inlineCompletionMode, inlineCompletionModel, sessionId, completionCwd, settingsOpen])
   const [commitModels,setCommitModels]=useState<{status:'idle'|'loading'|'ready'|'error';models:CommitModelOption[];unavailable:CommitModelCatalog['unavailable'];defaultModel?:CommitModelSelection;error?:string}>({status:'idle',models:[],unavailable:[]})
   const commitModelsRequest=useRef(0)
-  const commitModelsAbort=useRef<AbortController>()
+  const commitModelsAbort=useRef<AbortController>(undefined)
   const refreshCommitModels=useCallback(async()=>{
     const request=++commitModelsRequest.current
     commitModelsAbort.current?.abort()
@@ -2117,7 +2117,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     leaveDshPanel()
     setActiveIn(target, path)
   }
-  const groupsBeforeDraftRestore = useRef<EditorGroup[]>()
+  const groupsBeforeDraftRestore = useRef<EditorGroup[]>(undefined)
 
   useEffect(() => {
     // The pending write still owns the outgoing session/workspace and must run before reset.
@@ -2205,7 +2205,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   }, [sessionId, cwd])
   // Drafts are serialised whole, so typing schedules one write instead of one per
   // keystroke; the pending write is flushed when the page hides or the workbench unmounts.
-  const persistWorkspace = useRef<() => void>()
+  const persistWorkspace = useRef<() => void>(undefined)
   useEffect(() => {
     // A switch renders once with the old workspace; never persist it under the incoming session.
     if (!workspace || workspace !== loadedWorkspace.current || sessionId === undefined) return

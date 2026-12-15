@@ -61,16 +61,16 @@ export function ActivityBar({ views, fixed, bottom = [], order, hidden, onOrderC
   onHiddenChange(hidden: string[]): void
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number; target?: string }>()
-  const drag = useRef<{ id: string; x: number; y: number; active: boolean }>()
+  const drag = useRef<{ id: string; x: number; y: number; active: boolean }>(undefined)
   const draggingRef = useRef(false)
   const nodes = useRef(new Map<string, HTMLButtonElement>())
-  const flip = useRef<Map<string, number>>()
+  const flip = useRef<Map<string, number>>(undefined)
   const didDrag = useRef(false)
   const [draggingId, setDraggingId] = useState<string>()
   const [ghost, setGhost] = useState<{ x: number; y: number }>()
   const [preview, setPreview] = useState<string[]>()
   const [lastActivated, setLastActivated] = useState<string>()
-  const previewRef = useRef<string[]>()
+  const previewRef = useRef<string[]>(undefined)
   const orderRef = useRef(order)
   const visibleRef = useRef<ActivityView[]>([])
   previewRef.current = preview

@@ -61,7 +61,7 @@ export const SearchView = memo(function SearchView({ sessionId, cwd, visible, fo
   const [notice, setNotice] = useState('')
   const queryInput = useRef<HTMLInputElement>(null)
   const replaceInput = useRef<HTMLInputElement>(null)
-  const seenFocus = useRef<Props['focus']>()
+  const seenFocus = useRef<Props['focus']>(undefined)
   useEffect(() => {
     if (!visible) return
     const openReplace = focus !== seenFocus.current && focus?.replace

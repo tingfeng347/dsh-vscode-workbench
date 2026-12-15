@@ -1,11 +1,12 @@
-import { createServer, type IncomingMessage } from 'node:http'
+import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 import { readFile } from 'node:fs/promises'
-import { apply as applyConnection, type HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import { apply as applyConnection } from '@deepseek-ai/dsh-client-connection'
+import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -27,7 +28,7 @@ describe('Harness plugin installation compatibility', () => {
     // Check peer ranges too: engines.dsh takes precedence in the official gate.
     const { engines, ...peerManifest } = manifest
     for (const runtime of ['0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.5',
-      '0.2.3-rc.1', '0.3.0-rc.1', '0.3.0', '1.0.0']) {
+      '0.2.3-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '1.0.0']) {
       expect(evaluatePluginCompatibility(manifest, {}, runtime), runtime).toBeUndefined()
       expect(evaluatePluginCompatibility(peerManifest, {}, runtime), runtime).toBeUndefined()
     }
@@ -40,7 +41,7 @@ describe('Harness plugin installation compatibility', () => {
   })
 })
 
-describe('Harness 0.2 host integration', () => {
+describe('Harness host integration', () => {
   it('serves the real routes when Harness owns route authentication', async () => {
     const directory = resolve('modern-runtime')
     const routes: Parameters<WorkbenchWebServer['register']>[0][] = []
@@ -87,16 +88,19 @@ describe('Harness 0.2 host integration', () => {
     })).status).toBe(404)
   })
 
-  it('uses real Harness cookies for every HTTP route and rejects unauthenticated upgrades', async () => {
+  it('enforces Harness authentication on every HTTP route and WebSocket upgrade', async () => {
     const auth = new Context()
-    let record: unknown
-    auth.provide('credentials', {
-      readRecord: async () => record,
-      modifyRecord: async (_key: unknown, mutate: (value: unknown) => Promise<unknown>) => (record = await mutate(record)),
-    } as never)
-    await applyConnection(auth)
     cleanup.push(() => auth.fiber.dispose())
-    const connection = auth.connection as HostConnectionService
+    await auth.plugin(WebServer, { host: '127.0.0.1', port: 0 }).await()
+    await auth.plugin(applyConnection).await()
+    const connection = auth.connection
+    const cookie = 'test-session=authorized'
+    connection.authentication.register({
+      authenticate: ({ headers }) => {
+        const value = headers instanceof Headers ? headers.get('cookie') : headers.cookie
+        return value === cookie ? connection.browserPeer : undefined
+      },
+    })
     const routes: Parameters<WorkbenchWebServer['register']>[0][] = []
     const upgrades: Parameters<WorkbenchWebServer['registerUpgrade']>[0][] = []
     const original = resolve('original')
@@ -156,37 +160,19 @@ describe('Harness 0.2 host integration', () => {
       sessions: { get: (id: string) => id === 'main' ? session : undefined },
       workingDirectory: { get: () => directory },
       webServer: {
-        register: route => { routes.push(route); return () => {} },
-        registerUpgrade: route => { upgrades.push(route); return () => {} },
+        register: route => { routes.push(route); return auth.webServer.register(route) },
+        registerUpgrade: route => { upgrades.push(route); return auth.webServer.registerUpgrade(route) },
       } satisfies WorkbenchWebServer,
       effect(callback: () => void | (() => void)) { const dispose = callback(); if (dispose) effects.push(dispose) },
     } as unknown as HostContext
     apply(ctx)
     cleanup.push(() => { for (const dispose of effects.reverse()) dispose() })
     expect(inject).toEqual(['webServer', 'sessions', 'connection', 'workingDirectory'])
-    const server = createServer((req, res) => {
-      if (req.url?.startsWith('/?token=')) { connection.authorizeIndex(req, res); return }
-      const path = new URL(req.url ?? '/', 'http://localhost').pathname
-      const route = routes.find(route => route.kind === 'exact' ? route.path === path : path.startsWith(route.path))
-      if (!route) { res.writeHead(404); res.end(); return }
-      void route.handler(req, res)
-    })
-    server.on('upgrade', (req, socket, head) => {
-      const path = new URL(req.url ?? '/', 'http://localhost').pathname
-      const route = upgrades.find(route => route.path === path)
-      if (route) void route.handler(req, socket, head)
-      else socket.destroy()
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    cleanup.push(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())))
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const base = auth.webServer.getOrigin()
     for (const route of routes) {
       expect((await fetch(base + route.path)).status, route.path).toBe(401)
     }
-    const login = await fetch(connection.authenticatedUrl(base), { redirect: 'manual' })
-    const cookie = login.headers.get('set-cookie')?.split(';')[0]
-    expect(cookie).toBeTruthy()
-    const headers = { cookie: cookie!, 'content-type': 'application/json' }
+    const headers = { cookie, 'content-type': 'application/json' }
     const modelCatalog = await fetch(`${base}/dsh-vscode/api/commit.models`, {
       method: 'POST', headers, body: JSON.stringify({ sessionId: 'main' }),
     })
@@ -237,11 +223,16 @@ describe('Harness 0.2 host integration', () => {
     )
     expect((await fetch(`${base}/dsh-vscode-terminal/api/list`, { method: 'POST', headers, body: '{"sessionId":"main"}' })).status).toBe(404)
     for (const route of upgrades) {
-      const socket = { destroy: vi.fn() }
-      await route.handler({ headers: { host: new URL(base).host } } as IncomingMessage, socket as never, Buffer.alloc(0))
-      expect(socket.destroy, route.path).toHaveBeenCalledOnce()
+      const url = `${base.replace('http:', 'ws:')}${route.path}?sessionId=missing&id=missing`
+      const rejection = await new Promise<number | undefined>((resolve, reject) => {
+        const ws = new WebSocket(url)
+        ws.once('unexpected-response', (_req, res) => { res.resume(); resolve(res.statusCode) })
+        ws.once('error', reject)
+        ws.once('open', () => { ws.close(); reject(new Error('Unauthenticated upgrade accepted')) })
+      })
+      expect(rejection, route.path).toBe(401)
       const code = await new Promise<number>((resolve, reject) => {
-        const ws = new WebSocket(`${base.replace('http:', 'ws:')}${route.path}?sessionId=missing&id=missing`, { headers })
+        const ws = new WebSocket(url, { headers })
         ws.once('error', reject)
         ws.once('close', resolve)
       })

@@ -5,7 +5,7 @@ import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import { TerminalWorkspaces } from './terminal/terminal.ts'
 import { NativeBrowser } from './dsh/browser.ts'
 import type { ISidebarRight } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import { cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
+import { cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
@@ -48,12 +48,17 @@ declare module '@deepseek-ai/cordis' { interface Context { vscodeWorkbench: Vsco
 const WORKBENCH_PANEL_ID = 'vscode-workbench' as MainPanelId
 
 const Overlay = ({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, useSessions, usePanelInfo, navigation, openDshPanel, restoreConversation, closeDshPanel, openSettings }: PropsRuntime<'shell.overlay'> & { rightSidebar: ISidebarRight; nativeConversation: NativeConversation; nativeConversationInput: ReturnType<typeof createConversationReferenceInput>; conversationMenus?: DshConversationMenus; service: VscodeWorkbench; browser: NativeBrowser; navigation: DshNavigation; openDshPanel(panelId: string): void; restoreConversation(): void; closeDshPanel(): void; openSettings(): void }) => {
+  // Archiving the selected session clears DSH's main view and remounts the keyed workbench.
+  const [archivedCurrent, setArchivedCurrent] = useState<string>()
   const session = useSessions(mainViewSession)
+  useLayoutEffect(() => {
+    if (session && session.id !== archivedCurrent) setArchivedCurrent(undefined)
+  }, [session?.id, archivedCurrent])
   const cwd = session?.projectionValues?.workingDirectory ?? session?.cwd
   const activePanelId = usePanelInfo(info => info.activePanelId)
   // DSH's own panel entry is not a page; every other global panel is shown inside the workbench.
   const dshPanelId = activePanelId === null || activePanelId === WORKBENCH_PANEL_ID ? undefined : activePanelId
-  return <Workbench key={cwd ?? 'no-workspace'} service={service} browser={browser} rightSidebar={rightSidebar} nativeConversation={nativeConversation} nativeConversationInput={nativeConversationInput} conversationMenus={conversationMenus} sessionId={session?.id} cwd={cwd} navigation={navigation} dshPanelId={dshPanelId} onOpenDshPanel={openDshPanel} onRestoreConversation={restoreConversation} onCloseDshPanel={closeDshPanel} openSettings={openSettings}/>
+  return <Workbench key={cwd ?? 'no-workspace'} archivedCurrent={archivedCurrent} onArchivedCurrent={setArchivedCurrent} service={service} browser={browser} rightSidebar={rightSidebar} nativeConversation={nativeConversation} nativeConversationInput={nativeConversationInput} conversationMenus={conversationMenus} sessionId={session?.id} cwd={cwd} navigation={navigation} dshPanelId={dshPanelId} onOpenDshPanel={openDshPanel} onRestoreConversation={restoreConversation} onCloseDshPanel={closeDshPanel} openSettings={openSettings}/>
 }
 
 interface ConversationToolbarServices {

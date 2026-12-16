@@ -26,8 +26,13 @@ interface SessionsSnapshot {
   byId: Record<string, SessionSummary>
   phase?: string
 }
-interface SnapshotStore<T> { getSnapshot(): T }
+interface SnapshotStore<T> {
+  getSnapshot(): T
+  subscribe?(listener: () => void): () => void
+}
 interface UiWorkspace {
+  archiveSession?(id: string): Promise<void>
+  unarchiveSession?(id: string): Promise<void>
   openSession(id: string): void
   openWorkspace?(id: string, beforeOpen: (nextId: string | undefined) => void, options?: Record<string, unknown>): unknown
   startSession?(workspaceId?: string): void
@@ -36,6 +41,9 @@ interface UiWorkspace {
 /** The slice of DSH's client context the switcher needs, read through `ctx.get` like ui-conversation does. */
 export interface DshNavigation {
   available: boolean
+  canArchive: boolean
+  setArchived(id: string, archived: boolean): Promise<void>
+  subscribe(listener: () => void): () => void
   choices(activeSessionId?: string): WorkspaceChoice[]
   openSession(id: string): boolean
   openWorkspace(id: string): boolean
@@ -67,12 +75,29 @@ export function createDshNavigation(get: ((name: string) => unknown) | undefined
   const uiWorkspace = () => look('uiWorkspace') as UiWorkspace | undefined
   return {
     get available() { return workspaces()?.list !== undefined && sessions()?.list !== undefined },
+    get canArchive() {
+      const ui = uiWorkspace()
+      return !!ui?.archiveSession && !!ui.unarchiveSession
+    },
+    async setArchived(id, archived) {
+      const ui = uiWorkspace()
+      if (!ui?.archiveSession || !ui.unarchiveSession) throw new Error('当前 DSH 不支持归档会话')
+      // Let DSH reject active work. Never request that running tasks be stopped.
+      if (archived) await ui.archiveSession(id)
+      else await ui.unarchiveSession(id)
+    },
+    subscribe(listener) {
+      const stopWorkspaces = workspaces()?.list?.subscribe?.(listener)
+      const stopSessions = sessions()?.list?.subscribe?.(listener)
+      return () => { stopWorkspaces?.(); stopSessions?.() }
+    },
     choices(activeSessionId) {
       return buildWorkspaceChoices(workspaces()?.list?.getSnapshot(), sessions()?.list?.getSnapshot(), activeSessionId)
     },
     openSession(id) {
       const navigation = uiWorkspace()
-      if (navigation === undefined) return false
+      // A row can be clicked after an archive but before React renders the store update.
+      if (!navigation || !this.choices().some(workspace => workspace.sessions.some(session => session.id === id))) return false
       navigation.openSession(id)
       return true
     },

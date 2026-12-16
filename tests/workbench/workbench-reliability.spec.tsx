@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createDshNavigation } from '../../src/client/dsh/dshNavigation.ts'
 import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -233,6 +234,81 @@ it('opens the workspace switcher from an empty editor instead of a browser', asy
   expect(document.querySelector('[role="dialog"][aria-label="打开工作区"]')).not.toBeNull()
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
   expect(document.querySelector('[role="dialog"][aria-label="打开工作区"]')).toBeNull()
+})
+
+it('refreshes archived rows and rejects a stale click before the store notification', async () => {
+  const service = await setup(false, { paths: [] })
+  const openSession = vi.fn()
+  const listeners = new Set<() => void>()
+  let archivedSessionIds: string[] = []
+  const stores: Record<string, unknown> = {
+    workspaces: { list: {
+      getSnapshot: () => ({ items: [{ workspaceId: 'w', title: 'repo', path: '/repo', sessionIds: ['s', 'other'] }], archivedSessionIds }),
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
+    } },
+    sessions: { list: { getSnapshot: () => ({ ids: ['s', 'other'], byId: { s: { title: 'current' }, other: { title: 'other' } } }) } },
+    uiWorkspace: { openSession },
+  }
+  const navigation = createDshNavigation(name => stores[name])
+  await act(async () => root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" navigation={navigation}/>))
+  await act(async () => document.querySelector<HTMLButtonElement>('.dvw-start-tools button:last-child')!.click())
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.dvw-workspace-session')]
+  expect(rows()).toHaveLength(2)
+  archivedSessionIds = ['other']
+  await act(async () => rows()[1]!.click())
+  expect(openSession).not.toHaveBeenCalled()
+  expect(rows()).toHaveLength(1)
+  expect(document.querySelector('.dvw-workspace-error')).not.toBeNull()
+  for (const archived of [[], ['other'], []]) {
+    archivedSessionIds = archived
+    await act(async () => listeners.forEach(fn => fn()))
+    expect(rows()).toHaveLength(2 - archived.length)
+  }
+  await act(async () => rows()[1]!.click())
+  expect(openSession).toHaveBeenCalledWith('other')
+  expect(listeners.size).toBe(0)
+  expect(rows()).toHaveLength(0)
+})
+
+it('archives and undoes from the switcher without opening the session or stopping active work', async () => {
+  const service = await setup(false, { paths: [] })
+  const openSession = vi.fn()
+  let archivedSessionIds: string[] = []
+  const archiveSession = vi.fn(async (id: string) => { archivedSessionIds = [id] })
+  const unarchiveSession = vi.fn(async () => { archivedSessionIds = [] })
+  const stores: Record<string, unknown> = {
+    workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'w', title: 'repo', path: '/repo', sessionIds: ['s'] }], archivedSessionIds }) } },
+    sessions: { list: { getSnapshot: () => ({ ids: ['s'], byId: { s: { title: 'current' } } }) } },
+    uiWorkspace: { openSession, archiveSession, unarchiveSession },
+  }
+  const navigation = createDshNavigation(name => stores[name])
+  await act(async () => root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" navigation={navigation}/>))
+  const click = (selector: string) => act(async () => document.querySelector<HTMLButtonElement>(selector)!.click())
+  await click('.dvw-start-tools button:last-child')
+  archiveSession.mockRejectedValueOnce(new Error('任务运行中'))
+  await click('.dvw-workspace-archive')
+  expect(document.querySelector('.dvw-workspace-error')?.textContent).toContain('任务运行中')
+  await click('.dvw-workspace-archive')
+  expect(archiveSession.mock.calls).toEqual([['s'], ['s']])
+  expect(document.querySelector('.dvw-workspace-session')).toBeNull()
+  expect(document.querySelector('.dvw-workspace-error')).toBeNull()
+  await click('.dvw-workspace-notice button')
+  expect(unarchiveSession).toHaveBeenCalledWith('s')
+  expect(document.querySelector('.dvw-workspace-session')?.textContent).toContain('current')
+  expect(openSession).not.toHaveBeenCalled()
+})
+
+it('offers undo and workspace navigation after DSH clears the archived current session', async () => {
+  const service = await setup(false, { paths: [] })
+  const setArchived = vi.fn(async () => {})
+  const openSession = vi.fn(() => true)
+  const navigation = { ...createDshNavigation(() => undefined), available: true, setArchived, openSession }
+  await act(async () => root!.render(<Workbench key="no-workspace" service={service} navigation={navigation} archivedCurrent="s"/>))
+  const actions = [...document.querySelectorAll<HTMLButtonElement>('.dvw-start-tools button')]
+  expect(actions.map(button => button.textContent)).toContain('打开工作区')
+  await act(async () => actions.find(button => button.textContent === '撤销归档')!.click())
+  expect(setArchived).toHaveBeenCalledWith('s', false)
+  expect(openSession).toHaveBeenCalledWith('s')
 })
 
 it('closes only the selected empty editor group and preserves conversation and file drafts', async () => {

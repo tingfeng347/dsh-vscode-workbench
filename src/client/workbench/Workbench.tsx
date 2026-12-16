@@ -1361,7 +1361,7 @@ const GitView = memo(function GitView(props: GitPanelProps) {
   </>
 })
 
-export function Workbench({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, sessionId, cwd, navigation, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; nativeConversationInput?: ConversationReferenceInput; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
+export function Workbench({ service, browser, rightSidebar, nativeConversation, nativeConversationInput, conversationMenus, sessionId, cwd, navigation, archivedCurrent, onArchivedCurrent, dshPanelId: hostDshPanelId, onOpenDshPanel, onRestoreConversation, onCloseDshPanel, openSettings }: { service: VscodeWorkbench; browser?: NativeBrowser; rightSidebar?: ISidebarRight; nativeConversation?: NativeConversation; nativeConversationInput?: ConversationReferenceInput; conversationMenus?: DshConversationMenus; sessionId?: string; cwd?: string; navigation?: DshNavigation; archivedCurrent?: string; onArchivedCurrent?(id?: string): void; dshPanelId?: string; onOpenDshPanel?(panelId: string): void; onRestoreConversation?(): void; onCloseDshPanel?(): void; openSettings?(): void }) {
   const [snapshot, setSnapshot] = useState(() => service.getSnapshot()); const [panels, setPanels] = useState(() => service.getPanels())
   // Paths the host declined to watch; shown so a missing notification is never a mystery.
   const [watchSkipped, setWatchSkipped] = useState<Array<{ path: string; reason: string }>>([])
@@ -2427,8 +2427,19 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   const openSourceFromView=useCallback((path:string)=>openPath(path,1,1),[openPath])
   const [switcherOpen,setSwitcherOpen]=useState(false);const [switcherChoices,setSwitcherChoices]=useState<WorkspaceChoice[]>([]);const [switcherBusy,setSwitcherBusy]=useState(false);const [switcherError,setSwitcherError]=useState<string>()
   const openSwitcher=useCallback(()=>{setSwitcherError(undefined);setSwitcherChoices(navigation?.choices(sessionId)??[]);setSwitcherOpen(true)},[navigation,sessionId])
+  useEffect(()=>{
+    if(!switcherOpen||!navigation)return
+    const refresh=()=>setSwitcherChoices(navigation.choices(sessionId))
+    const unsubscribe=navigation.subscribe(refresh)
+    refresh()
+    return unsubscribe
+  },[switcherOpen,navigation,sessionId])
   const showConversationAfterSwitch=useCallback(()=>{setSwitcherOpen(false);setDshTabActive(false);setChatVisible(true)},[])
-  const switchSession=useCallback((id:string)=>{navigation?.openSession(id);showConversationAfterSwitch()},[navigation,showConversationAfterSwitch])
+  const switchSession=useCallback((id:string)=>{
+    if(navigation?.openSession(id))return showConversationAfterSwitch()
+    setSwitcherChoices(navigation?.choices(sessionId)??[])
+    setSwitcherError('该会话已归档或暂不可用，请选择其他会话。')
+  },[navigation,sessionId,showConversationAfterSwitch])
   const newSession=useCallback((workspaceId?:string)=>{
     const target=workspaceId??navigation?.choices(sessionId).find(choice=>choice.sessions.some(session=>session.id===sessionId))?.id
     if(navigation?.startSession(target)===true)showConversationAfterSwitch()
@@ -2927,8 +2938,31 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     ?{left:0,top:floatTop,width:viewport.width,height:Math.max(320,viewport.height-floatTop)}
     :{left:floatRect.x,top:floatRect.y,width:floatRect.width,height:floatRect.height}
   const floatStyle=floating?{...floatRectNow,paddingTop:FLOAT_BAR_HEIGHT} as CSSProperties:undefined
+  const switcher=switcherOpen&&<WorkspaceSwitcher choices={switcherChoices} activeSessionId={sessionId} unavailable={navigation?.available===false} busy={switcherBusy} error={switcherError} theme={colorScheme} onCreate={sessionId===undefined?undefined:()=>void createWorkspace()} onNewSession={newSession} onSetArchived={navigation?.canArchive?async(id,archived)=>{
+      setSwitcherError(undefined)
+      await navigation.setArchived(id,archived)
+      if(archived&&id===sessionId)onArchivedCurrent?.(id)
+      setSwitcherChoices(navigation.choices(sessionId))
+    }:undefined} onSwitch={switchSession} onOpenWorkspace={enterWorkspace} onClose={()=>setSwitcherOpen(false)}/>
+  const undoCurrentArchive=async()=>{
+    if(!navigation||!archivedCurrent)return
+    setSwitcherBusy(true)
+    setSwitcherError(undefined)
+    try{
+      await navigation.setArchived(archivedCurrent,false)
+      onArchivedCurrent?.()
+      navigation.openSession(archivedCurrent)
+    }catch(error){setSwitcherError(error instanceof Error?error.message:String(error))}
+    finally{setSwitcherBusy(false)}
+  }
   if(sessionId===undefined)return settingsNode===undefined
-    ? <div ref={overlayRef} className="dvw-overlay" data-dvw-theme={colorScheme} data-dvw-theme-name={theme} data-dvw-float={floating||undefined} data-dvw-float-max={floating&&floatMax||undefined} data-dvw-float-fullscreen={floating&&floatFullscreen||undefined} style={floatStyle}>{floating&&<FloatBar fullscreen={floatFullscreen} onPointerDown={event=>beginFloatGesture(event,'move')} onToggleFullscreen={()=>void toggleFloatFullscreen()} onClose={()=>service.hide()}/>}<div className="dvw-empty" style={{gridColumn:'1/4'}}><div>请先选择或创建一个 DSH 会话。<br/><button onClick={()=>service.hide()}>返回 DSH</button></div></div></div>
+    ? <div ref={overlayRef} className="dvw-overlay" data-dvw-theme={colorScheme} data-dvw-theme-name={theme} data-dvw-float={floating||undefined} data-dvw-float-max={floating&&floatMax||undefined} data-dvw-float-fullscreen={floating&&floatFullscreen||undefined} style={floatStyle}>{floating&&<FloatBar fullscreen={floatFullscreen} onPointerDown={event=>beginFloatGesture(event,'move')} onToggleFullscreen={()=>void toggleFloatFullscreen()} onClose={()=>service.hide()}/>}<div className="dvw-empty" style={{gridColumn:'1/4'}}><div>{archivedCurrent?'当前会话已归档。':'请先选择或创建一个 DSH 会话。'}
+      {switcherError&&!switcherOpen&&<p role="alert" className="dvw-workspace-error">{switcherError}</p>}
+      <div className="dvw-start-tools">
+        {archivedCurrent&&<button disabled={switcherBusy} onClick={()=>void undoCurrentArchive()}>撤销归档</button>}
+        {navigation?.available&&<button onClick={openSwitcher}>打开工作区</button>}
+        <button onClick={()=>service.hide()}>返回 DSH</button>
+      </div>{switcher}</div></div></div>
     : createPortal(settingsPage,settingsNode)
   const showingDshPanel=dshTabId!==undefined&&dshTabActive
   const closeDshPanel=()=>{setDshTabActive(false);setDshTabId(undefined);onCloseDshPanel?.()}
@@ -3273,7 +3307,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       onSelect={selectSshChat} onOpenSsh={() => { setPrimarySideVisible(true); service.show('ssh') }}/>}
     <DshReviewActions conversationRoot={activeConversationRoot} visible={conversationShown&&reviewEnabled} files={reviewFiles} count={reviewSnapshot.changes.length} disabled={reviewSnapshot.busy||reviewSnapshot.working} onOpen={path=>void openPath(path)} onAcceptAll={keepAllReview} onRejectAll={()=>void rejectAllReview()}/>
     {chatShown&&<aside className="dvw-chat"><PanelResizer className="dvw-chat-resizer" label="拖动调整 DSH 对话栏宽度" size={nativeLayout.chatWidth} min={Math.min(DSH_CHAT_MIN_WIDTH,chatWidthLimit)} max={chatWidthLimit} defaultSize={DSH_CHAT_DEFAULT_WIDTH} direction={-1} hideBelow={200} onHide={()=>setChatVisible(false)} onResize={resizeChat}/>{!floating&&<header className="dvw-chat-head"><span><DshMark/> DSH</span><button className="dvw-icon" title="关闭 DSH 对话栏" onClick={()=>setChatVisible(false)}><Icon name="close"/></button></header>}<div className="dvw-chat-body"/></aside>}
-    {switcherOpen&&<WorkspaceSwitcher choices={switcherChoices} activeSessionId={sessionId} unavailable={navigation?.available===false} busy={switcherBusy} error={switcherError} theme={colorScheme} onCreate={()=>void createWorkspace()} onNewSession={newSession} onSwitch={switchSession} onOpenWorkspace={enterWorkspace} onClose={()=>setSwitcherOpen(false)}/>}
+    {switcher}
     {settingsNode!==undefined&&createPortal(settingsPage,settingsNode)}
     {unsupportedTab!==undefined&&sessionId!==undefined&&<CenteredOpenWith key={unsupportedTab.path} sessionId={sessionId} path={unsupportedTab.path} label={unsupportedTab.label}/>}
     <ActivityBar

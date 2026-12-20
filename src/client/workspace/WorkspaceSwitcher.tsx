@@ -66,7 +66,7 @@ export function WorkspaceSwitcher({ choices, activeSessionId, unavailable, busy,
                   <span className="dvw-workspace-session-title">{session.title}</span>
                   {session.id === activeSessionId && <span className="dvw-workspace-current">当前</span>}
                 </button>
-                {onSetArchived && <button className="dvw-icon dvw-workspace-archive" title="归档会话" aria-label={`归档会话：${session.title}`} disabled={busy || pending !== undefined} onClick={() => void changeArchive(session, true)}>
+                {onSetArchived && !session.blank && <button className="dvw-icon dvw-workspace-archive" title="归档会话" aria-label={`归档会话：${session.title}`} disabled={busy || pending !== undefined} onClick={() => void changeArchive(session, true)}>
                   <Icon name="archive"/>
                 </button>}
               </div>)}

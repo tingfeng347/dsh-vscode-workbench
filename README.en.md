@@ -33,7 +33,7 @@ npm i -g @deepseek-ai/dsh@latest
 dsh plugin --profile web add dsh-vscode-workbench
 ```
 
-Harness `0.3.0-rc.2` enables the workbench on first CLI install. Start or restart `dsh web`. If the Plugins page or marketplace offers **Enable now** after installation, click it. Open VS Code Workbench from the DSH sidebar. The plugin enables the official terminal and built-in browser. See [Installation](https://github.com/tingfeng347/dsh-vscode-workbench/blob/main/docs/INSTALL.en.md) for upgrades and Harness compatibility failures.
+Harness `0.3.0-rc.4` enables the workbench on first CLI install. Start or restart `dsh web`. If the Plugins page or marketplace offers **Enable now** after installation, click it. Open VS Code Workbench from the DSH sidebar. The plugin enables the official terminal and built-in browser. See [Installation](https://github.com/tingfeng347/dsh-vscode-workbench/blob/main/docs/INSTALL.en.md) for upgrades and Harness compatibility failures.
 
 ## Features
 

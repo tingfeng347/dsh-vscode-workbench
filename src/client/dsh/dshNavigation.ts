@@ -12,6 +12,7 @@ export interface SessionChoice {
   active: boolean
 }
 interface SessionSummary {
+  origin?: string
   title?: string
   blank?: boolean
   projectionValues?: { title?: string }
@@ -45,7 +46,7 @@ export interface DshNavigation {
   setArchived(id: string, archived: boolean): Promise<void>
   subscribe(listener: () => void): () => void
   choices(activeSessionId?: string): WorkspaceChoice[]
-  openSession(id: string): boolean
+  openSession(id: string, activeSessionId?: string): boolean
   openWorkspace(id: string): boolean
   startSession(workspaceId?: string): boolean
 }
@@ -61,8 +62,13 @@ export function buildWorkspaceChoices(workspaces: WorkspacesSnapshot | undefined
     sessions: workspace.sessionIds.flatMap(id => {
       if (archivedSessionIds.has(id)) return []
       const summary = sessions.byId[id]
-      if (summary === undefined) return []
-      return [{ id, title: summary.title ?? summary.projectionValues?.title ?? '未命名会话', blank: summary.blank === true, active: id === activeSessionId }]
+      // Match Harness's workspace tree. Side and subagent conversations belong to their parent.
+      if (!summary || summary.origin === 'subagent' || summary.origin === 'side') return []
+      const active = id === activeSessionId
+      const blank = summary.blank === true
+      if (blank && !active) return []
+      const title = blank ? '新会话' : (summary.title ?? summary.projectionValues?.title)?.trim() || '未命名会话'
+      return [{ id, title, blank, active }]
     }),
   }))
 }
@@ -94,10 +100,10 @@ export function createDshNavigation(get: ((name: string) => unknown) | undefined
     choices(activeSessionId) {
       return buildWorkspaceChoices(workspaces()?.list?.getSnapshot(), sessions()?.list?.getSnapshot(), activeSessionId)
     },
-    openSession(id) {
+    openSession(id, activeSessionId) {
       const navigation = uiWorkspace()
       // A row can be clicked after an archive but before React renders the store update.
-      if (!navigation || !this.choices().some(workspace => workspace.sessions.some(session => session.id === id))) return false
+      if (!navigation || !this.choices(activeSessionId).some(workspace => workspace.sessions.some(session => session.id === id))) return false
       navigation.openSession(id)
       return true
     },

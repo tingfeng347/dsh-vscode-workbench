@@ -2436,7 +2436,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
   },[switcherOpen,navigation,sessionId])
   const showConversationAfterSwitch=useCallback(()=>{setSwitcherOpen(false);setDshTabActive(false);setChatVisible(true)},[])
   const switchSession=useCallback((id:string)=>{
-    if(navigation?.openSession(id))return showConversationAfterSwitch()
+    if(navigation?.openSession(id,sessionId))return showConversationAfterSwitch()
     setSwitcherChoices(navigation?.choices(sessionId)??[])
     setSwitcherError('该会话已归档或暂不可用，请选择其他会话。')
   },[navigation,sessionId,showConversationAfterSwitch])

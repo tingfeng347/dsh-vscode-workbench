@@ -7,7 +7,7 @@ const workspaces = { items: [
 ] }
 const sessions = { ids: ['s1', 's2'], byId: {
   s1: { title: '问候' },
-  s2: { blank: true, projectionValues: { title: '新会话' } },
+  s2: { projectionValues: { title: '已有会话' } },
 } }
 
 describe('Workspace switcher data', () => {
@@ -15,7 +15,7 @@ describe('Workspace switcher data', () => {
     expect(buildWorkspaceChoices(workspaces, sessions, 's1')).toEqual([
       { id: 'w1', title: 'repo', path: 'D:\\repo', sessions: [
         { id: 's1', title: '问候', blank: false, active: true },
-        { id: 's2', title: '新会话', blank: true, active: false },
+        { id: 's2', title: '已有会话', blank: false, active: false },
       ] },
       { id: 'w2', title: 'other', path: 'D:\\other', sessions: [] },
     ])

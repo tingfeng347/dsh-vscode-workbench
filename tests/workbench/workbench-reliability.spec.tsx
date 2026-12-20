@@ -270,6 +270,31 @@ it('refreshes archived rows and rejects a stale click before the store notificat
   expect(rows()).toHaveLength(0)
 })
 
+it('matches Harness workspace visibility and keeps the selected blank session out of archive actions', async () => {
+  const service = await setup(false, { paths: [] })
+  const openSession = vi.fn()
+  const byId = {
+    s: { blank: true }, spare: { blank: true }, child: { origin: 'subagent' },
+    side: { origin: 'side' }, regular: { title: 'existing' },
+  }
+  const ids = Object.keys(byId)
+  const stores: Record<string, unknown> = {
+    workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'w', title: 'repo', path: '/repo', sessionIds: ids }] }) } },
+    sessions: { list: { getSnapshot: () => ({ ids, byId }) } },
+    uiWorkspace: { openSession, archiveSession: vi.fn(), unarchiveSession: vi.fn() },
+  }
+  const navigation = createDshNavigation(name => stores[name])
+  await act(async () => root!.render(<Workbench service={service} sessionId="s" cwd="/tmp/audit" navigation={navigation}/>))
+  const click = (selector: string) => act(async () => document.querySelector<HTMLButtonElement>(selector)!.click())
+  await click('.dvw-start-tools button:last-child')
+  expect([...document.querySelectorAll('.dvw-workspace-session-title')].map(row => row.textContent)).toEqual(['新会话', 'existing'])
+  expect(document.querySelectorAll('.dvw-workspace-archive')).toHaveLength(1)
+  expect(document.querySelector('[data-active="true"] .dvw-workspace-archive')).toBeNull()
+  for (const id of ['spare', 'child', 'side']) expect(navigation.openSession(id)).toBe(false)
+  await click('.dvw-workspace-session')
+  expect(openSession).toHaveBeenCalledWith('s')
+})
+
 it('archives and undoes from the switcher without opening the session or stopping active work', async () => {
   const service = await setup(false, { paths: [] })
   const openSession = vi.fn()

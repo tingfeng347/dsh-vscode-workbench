@@ -12,7 +12,7 @@ npm i -g @deepseek-ai/dsh@latest
 dsh plugin --profile web add dsh-vscode-workbench
 ```
 
-Harness `0.3.0-rc.2` 要求 Node.js `^24.22.3 || >=26.13.1`。通过 CLI 首次安装时，Harness 会自动启用工作台，启动或重启 `dsh web` 即可。通过插件页或市场安装后，如果出现「立即启用」，点击它，再从侧栏打开「VS Code 工作台」。
+Harness `0.3.0-rc.4` 要求 Node.js `^24.22.3 || >=26.13.1`。通过 CLI 首次安装时，Harness 会自动启用工作台，启动或重启 `dsh web` 即可。通过插件页或市场安装后，如果出现「立即启用」，点击它，再从侧栏打开「VS Code 工作台」。
 
 如果看不到工作台入口，在插件页检查是否已启用。旧版 Harness 用户也可以检查 `~/.dsh/profiles/web/package.json`，保留已有配置，在 `dsh.profile.bundles` 中补上缺失的 `dsh-vscode-workbench` 并重启。
 

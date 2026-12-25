@@ -9,7 +9,7 @@ npm i -g @deepseek-ai/dsh@latest
 dsh plugin --profile web add dsh-vscode-workbench
 ```
 
-Harness `0.3.0-rc.4` requires Node.js `^24.22.3 || >=26.13.1`. The CLI enables the workbench on first install. Start or restart `dsh web`. If the Plugins page or marketplace offers **Enable now** after installation, click it. Open VS Code Workbench from the sidebar.
+Harness `0.3.0-rc.4`, `0.3.0-rc.5` and `0.4.0-alpha.1` require Node.js `^24.22.3 || >=26.13.1`. The CLI enables the workbench on first install. Start or restart `dsh web`. If the Plugins page or marketplace offers **Enable now** after installation, click it. Open VS Code Workbench from the sidebar.
 
 If the entry is missing, check that the plugin is enabled on the Plugins page. On older versions of Harness, check `~/.dsh/profiles/web/package.json`. Add `dsh-vscode-workbench` to `dsh.profile.bundles` if missing, keeping the other entries, then restart.
 
@@ -33,7 +33,7 @@ Terminals reuse the official Harness controller while retaining the bottom layou
 
 Old workbench terminal processes cannot migrate to the official controller. Create new terminals after updating.
 
-pnpm can delay versions published less than 24 hours ago. Retry later, or use DSH's "Update now" action when offered.
+During pnpm's 24-hour waiting period, an unversioned install may select an older release. Retry later or use DSH's **Update now** action when available. To install a specific version, use the versioned command on its [release page](https://github.com/tingfeng347/dsh-vscode-workbench/releases).
 
 ## Upgrading
 

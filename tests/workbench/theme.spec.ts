@@ -30,7 +30,6 @@ describe('workbench dark theme', () => {
 
   it('offers the workbench from the sidebar panel list', () => {
     const index = readSource('src/client/index.tsx')
-    expect(index).toContain("export const inject = ['slots', 'layout', 'remote', 'remote.terminal', 'sidebarRight', 'sidebarRightTabs']")
     expect(index).toContain("name: 'sidebar.panellist'")
     expect(index).toContain("label: () => 'VS Code 工作台'")
     expect(index).not.toContain('sidebar.footer.action')

@@ -1,5 +1,5 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import { ClientTerminals } from '@deepseek-ai/dsh-api-terminal-controller/client'
+import { ClientTerminals, inject as terminalInject } from '@deepseek-ai/dsh-api-terminal-controller/client'
 import type {} from '@deepseek-ai/dsh-api-terminal-controller/remote'
 import type {} from '@deepseek-ai/dsh-api-gateway/client'
 import { TerminalWorkspaces } from './terminal/terminal.ts'
@@ -160,7 +160,9 @@ function WorkbenchSettingsIcon({ size }: { size: number }) {
   </svg>
 }
 
-export const inject = ['slots', 'layout', 'remote', 'remote.terminal', 'sidebarRight', 'sidebarRightTabs']
+// We construct ClientTerminals ourselves. Wait for the host controller's connection
+// and its remote namespace (remote.terminal on 0.3, remote:terminal on 0.4).
+export const inject = ['slots', 'layout', ...terminalInject, 'sidebarRight', 'sidebarRightTabs']
 export function apply(ctx: ClientContext): void {
   const rightSidebar = ctx.sidebarRight
   const service = new WorkbenchController()

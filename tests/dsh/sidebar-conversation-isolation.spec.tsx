@@ -2,14 +2,20 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
-import { ConversationSidebarTab } from '../../src/client/index.tsx'
+import { ConversationSidebarTab, inject } from '../../src/client/index.tsx'
 import { NATIVE_CONVERSATION_REQUEST_EVENT } from '../../src/client/dsh/ConversationSurface.tsx'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 vi.mock('@deepseek-ai/dsh-api-terminal-controller/client', () => ({
+  inject: ['remote', 'remote.terminal', 'connection'],
   ClientTerminals: class { retainTabs() {} },
 }))
+
+it('uses the terminal dependency exported by Harness 0.3 without requiring the 0.4 namespace', () => {
+  expect(inject).toContain('remote.terminal')
+  expect(inject).not.toContain('remote:terminal')
+})
 
 it('attaches the sidebar conversation without asking the workbench to switch its conversation surface', async () => {
   const attach = vi.fn(() => () => {})

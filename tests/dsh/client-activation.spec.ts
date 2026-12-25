@@ -14,6 +14,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 vi.mock('@deepseek-ai/dsh-client-ui-slots/client', () => import('@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'))
 
 vi.mock('@deepseek-ai/dsh-api-terminal-controller/client', () => ({
+  inject: ['remote', 'remote:terminal', 'connection'],
   ClientTerminals: class { retainTabs() {} },
 }))
 
@@ -27,7 +28,7 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
   const registerTab = vi.fn(() => tabDisposer)
   ctx.reflect.provide('layout', { selectPanel() {} })
   ctx.reflect.provide('remote', { terminal: {} })
-  ctx.reflect.provide('remote.terminal', {})
+  ctx.reflect.provide('remote:terminal', {})
   ctx.reflect.provide('sidebarRight', sidebar)
   ctx.reflect.provide('sidebarRightTabs', { get: () => undefined, register: registerTab })
   new SlotRegistry(ctx)
@@ -49,6 +50,11 @@ it.each(['before', 'after'])('activates when official slots are declared %s the 
       name: 'conversation.session.header', inject: () => ({}),
     } as never, () => null))
     const fiber = ctx.plugin(client)
+    // ClientTerminals reads connection.generation synchronously in its constructor.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(ctx.get('vscodeWorkbench')).toBeUndefined()
+    expect(client.inject).toContain('remote:terminal')
+    ctx.reflect.provide('connection', {})
     await fiber.await()
     if (order === 'after') declareShell()
 
@@ -146,7 +152,8 @@ it('restores the DSH composer when returning home from an empty workbench', asyn
   } } as never, () => true, observable)
   ctx.reflect.provide('layout', layout)
   ctx.reflect.provide('remote', { terminal: {} })
-  ctx.reflect.provide('remote.terminal', {})
+  ctx.reflect.provide('remote:terminal', {})
+  ctx.reflect.provide('connection', {})
   ctx.reflect.provide('sidebarRight', { openResource() {}, mounted: { getSnapshot: () => undefined } })
   ctx.reflect.provide('sidebarRightTabs', { register() { return () => {} } })
   new SlotRegistry(ctx)

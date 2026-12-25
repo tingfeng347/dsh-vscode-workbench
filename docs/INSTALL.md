@@ -12,7 +12,7 @@ npm i -g @deepseek-ai/dsh@latest
 dsh plugin --profile web add dsh-vscode-workbench
 ```
 
-Harness `0.3.0-rc.4` 要求 Node.js `^24.22.3 || >=26.13.1`。通过 CLI 首次安装时，Harness 会自动启用工作台，启动或重启 `dsh web` 即可。通过插件页或市场安装后，如果出现「立即启用」，点击它，再从侧栏打开「VS Code 工作台」。
+Harness `0.3.0-rc.4`、`0.3.0-rc.5` 和 `0.4.0-alpha.1` 要求 Node.js `^24.22.3 || >=26.13.1`。通过 CLI 首次安装时，Harness 会自动启用工作台，启动或重启 `dsh web` 即可。通过插件页或市场安装后，如果出现「立即启用」，点击它，再从侧栏打开「VS Code 工作台」。
 
 如果看不到工作台入口，在插件页检查是否已启用。旧版 Harness 用户也可以检查 `~/.dsh/profiles/web/package.json`，保留已有配置，在 `dsh.profile.bundles` 中补上缺失的 `dsh-vscode-workbench` 并重启。
 
@@ -36,7 +36,7 @@ Harness `0.3.0-rc.4` 要求 Node.js `^24.22.3 || >=26.13.1`。通过 CLI 首次�
 
 旧版工作台的终端进程无法迁移到官方控制器，更新后需要新建终端。
 
-刚发布不足 24 小时的版本可能被 pnpm 的安全等待期拦截。等待后重试即可；DSH 提供“立即更新”时可直接选择它。
+刚发布不足 24 小时的版本可能受 pnpm 的安全等待期影响，不指定版本时可能装到旧版。可以等待后重试，或在 DSH 提供「立即更新」时选择它。需要安装指定版本时，请使用对应 [Release](https://github.com/tingfeng347/dsh-vscode-workbench/releases) 中带版本号的命令。
 
 ## 从旧版升级
 

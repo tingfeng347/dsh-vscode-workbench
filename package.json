@@ -15,6 +15,7 @@
   ],
   "type": "module",
   "license": "MIT",
+  "icon": "./assets/branding/dsh-official-style-v3/dsh-workbench.svg",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tingfeng347/dsh-vscode-workbench.git"
@@ -46,6 +47,7 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "assets/branding/dsh-official-style-v3/dsh-workbench.svg",
     "lib",
     "src",
     "cordis.patch.yml",

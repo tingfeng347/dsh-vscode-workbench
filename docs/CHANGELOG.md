@@ -1,5 +1,9 @@
 # 版本记录
 
+## 0.6.5
+
+- 在支持插件图标的 DSH 版本中，已安装列表和详情页会显示工作台图标（[#56](https://github.com/tingfeng347/dsh-vscode-workbench/issues/56)）。
+
 ## 0.6.4
 
 - 适配 DeepSeek Harness `0.3.0-rc.5` 和 `0.4.0-alpha.1`，继续支持 `0.3.0-rc.4`。开发和 CI 使用 Harness `0.4.0-alpha.1` 与 Cordis `4.2.2-alpha.3`。

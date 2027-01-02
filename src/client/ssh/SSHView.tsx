@@ -17,7 +17,7 @@ interface Props {
   onRename?(path: string, nextPath: string): Promise<void>
   onOpen(path: string, line?: number, column?: number, match?: string): void
   onAddToDsh?(connection: SshConnection, entry: FileEntry): void
-  onDiff(key: string, diff: GitDiff, title: string, sourcePath: string): void
+  onDiff(key: string, diff: GitDiff, title: string, sourcePath: string, mode: 'staged' | 'worktree' | 'untracked'): void
   onChanged(paths: string[]): void
   onTerminal(connection: SshConnection, options?: { open?: boolean }): void
 }
@@ -231,7 +231,7 @@ function RemoteGit({ sessionId, connection, onDiff, onDisconnected }: { sessionI
   const openDiff = async (path: string, mode: 'staged' | 'worktree' | 'untracked') => {
     try {
       const diff = await api<GitDiff>('ssh.git', { sessionId, connectionId: connection.id, action: 'diff', path, value: mode })
-      onDiff(`ssh-diff:${connection.id}:${mode}:${path}`, diff, fileParts(path).name, remoteFileUri(connection.id, path))
+      onDiff(`ssh-diff:${connection.id}:${mode}:${path}`, diff, fileParts(path).name, remoteFileUri(connection.id, path), mode)
     } catch (cause) {
       if (sshDisconnected(cause)) onDisconnected()
       else setError(errorText(cause))

@@ -10,6 +10,7 @@ type Point = { at: number; offsets: Pair<number> }
 type CodeEditor = editor.IStandaloneCodeEditor & { setHiddenAreas(ranges: IRange[], source?: object): void }
 export interface GitSplitReviewActions {
   onAsk(range: GitDiffLineRange): void
+  staging?: { reverse: boolean; preview(side: 0 | 1, line: number): void }
 }
 export interface GitDiffLineRange {
   startLine: number
@@ -160,7 +161,7 @@ export function connectGitSplit(
       group.className = 'dvw-diff-hunk-actions'
       group.dataset.kind = plot.kind
       group.setAttribute('role', 'group')
-      group.setAttribute('aria-label', '变更 AI 操作')
+      group.setAttribute('aria-label', '变更操作')
       group.hidden = true
       group.addEventListener('pointerenter', cancelHideActions)
       group.addEventListener('pointerleave', scheduleHideActions)
@@ -196,10 +197,25 @@ export function connectGitSplit(
 
   function refreshActions() {
     const current = reviewActions?.()
-    for (const group of actionGroups.values()) {
-      for (const button of group.querySelectorAll<HTMLButtonElement>('button')) {
-        button.disabled = current === undefined
-      }
+    for (const [plot, group] of actionGroups) {
+      group.querySelector<HTMLButtonElement>('[data-action=ask]')!.disabled = current === undefined
+      group.querySelector('[data-action=stage]')?.remove()
+      if (!current?.staging) continue
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.action = 'stage'
+      button.title = current.staging.reverse ? '预览并取消暂存此块' : '预览并暂存此块'
+      button.setAttribute('aria-label', button.title)
+      const icon = document.createElement('span')
+      icon.className = current.staging.reverse ? 'codicon codicon-remove' : 'codicon codicon-add'
+      icon.setAttribute('aria-hidden', 'true')
+      button.append(icon)
+      button.addEventListener('click', event => {
+        event.stopPropagation()
+        const side = plot.kind === 'deleted' ? 0 : 1
+        reviewActions?.()?.staging?.preview(side, plot.lines[side][0])
+      })
+      group.prepend(button)
     }
   }
 
@@ -273,10 +289,12 @@ export function connectGitSplit(
         const halfHeight = (group.offsetHeight || 78) / 2
         const minimum = contentTop + halfHeight
         const maximum = contentTop + height - halfHeight
-        group.hidden = center < minimum || center > maximum
+        // Two stacked actions may extend past the first/last line. Keep them in reach.
+        group.hidden = minimum > maximum || (!currentActions.staging && (center < minimum || center > maximum))
         if (!group.hidden) {
           group.style.left = `${paneWidths[0] + width / 2 + ACTION_OFFSET_X}px`
-          group.style.top = `${contentTop + Math.max(visibleTop, Math.min(visibleBottom, (leftMiddle + rightMiddle) / 2))}px`
+          const top = contentTop + Math.max(visibleTop, Math.min(visibleBottom, (leftMiddle + rightMiddle) / 2))
+          group.style.top = `${Math.max(minimum, Math.min(maximum, top))}px`
         }
       }
       // Paint both panes and the connector as one fill under the editor text.

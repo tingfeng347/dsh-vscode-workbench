@@ -1437,7 +1437,7 @@ it('puts branch controls in the status bar and commit metadata in the hover card
   expect(document.querySelector('.dvw-commit-hover')).toBeNull()
 })
 
-async function setupMultipleRepositories() {
+async function setupMultipleRepositories(childChanges?: GitChange[]) {
   localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
   const service = await setup(false, {})
   const originalFetch = vi.mocked(fetch).getMockImplementation()!
@@ -1445,6 +1445,7 @@ async function setupMultipleRepositories() {
   const changes = new Map(repositories.map(row => [row.path, [{
     path: 'same.txt', index: 'M', worktree: '.', staged: true, untracked: false,
   }] as GitChange[]]))
+  if (childChanges) changes.set('modules/child', childChanges)
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     const body = JSON.parse(String(options?.body)) as { repository?: string; action?: string; value?: string }
     const method = String(url).split('/').at(-1)
@@ -2632,3 +2633,106 @@ it('remaps directory descendants across panes and persisted drafts without match
   await act(async () => window.dispatchEvent(new Event('pagehide')))
   expect(JSON.parse(localStorage.getItem('dvw:drafts:s:/tmp/audit')!)).toMatchObject([{ path: 'lib/a.txt', draft: 'edited' }])
 })
+
+it('uses HEAD and index labels for staged changes in parent and child repositories', async () => {
+  await setupMultipleRepositories()
+  await act(async () => repositoryPanel('.').querySelector<HTMLElement>('.dvw-change')!.click())
+  expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+  await act(async () => repositoryPanel('modules/child').querySelector<HTMLElement>('.dvw-change')!.click())
+  expect(state.diff?.sourcePath).toBe('modules/child/same.txt')
+  expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+})
+
+it('previews, stages and unstages exact Git patches in a child repository, leaving the working file intact', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { execFileSync } = await import('node:child_process')
+  const { gitAction, gitStatus } = await import('../../src/host/host.ts')
+  const workspace = await mkdtemp(join(tmpdir(), 'dvw-hunks-'))
+  const child = join(workspace, 'modules/child')
+  const file = join(child, 'same.txt')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: child, encoding: 'utf8' })
+  try {
+    await mkdir(child, { recursive: true })
+    git('init', '-q', '-b', 'main')
+    git('config', 'core.autocrlf', 'false')
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`)
+    await writeFile(file, lines.join(''))
+    git('add', 'same.txt')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'test fixture')
+    lines[1] = 'first edit\n'
+    lines[3] = 'nearby edit\n'
+    lines[30] = 'last edit\n'
+    await writeFile(file, lines.join(''))
+    const changes = (await gitStatus(workspace, 'modules/child')).changes
+    await setupMultipleRepositories(changes)
+    const previous = vi.mocked(fetch).getMockImplementation()!
+    const calls: string[] = []
+    const pending: Promise<Response>[] = []
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      const body = JSON.parse(String(options?.body))
+      if (!['diff', 'hunk.stage', 'hunk.unstage'].includes(body.action)) return previous(url, options)
+      calls.push(body.action)
+      const run = async () => {
+        try {
+          const value = await gitAction(workspace, body.action, body.path, body.value, body.repository)
+          const status = await gitStatus(workspace, 'modules/child')
+          changes.splice(0, changes.length, ...status.changes)
+          return Response.json({ ok: true, value })
+        } catch (cause) {
+          const { message, code } = cause as Error & { code: string }
+          return Response.json({ ok: false, error: { message, code } }, { status: 409 })
+        }
+      }
+      const result = run()
+      pending.push(result)
+      return result
+    })
+    const click = async (selector: string) => {
+      const target = document.querySelector<HTMLButtonElement>(selector)
+      expect(target, selector).not.toBeNull()
+      await act(async () => {
+        target!.click()
+        await Promise.all(pending.splice(0))
+      })
+    }
+    const childChange = '[data-repository="modules/child"] .dvw-change'
+    await click(childChange)
+    expect(state.diff?.versions).toEqual(['暂存区', '工作区'])
+    await click('[aria-label="按块暂存"]')
+    const patch = () => document.querySelector('.dvw-hunk-preview')?.textContent
+    expect(patch()).toContain('+first edit')
+    expect(patch()).toContain('+nearby edit')
+    expect(patch()).not.toContain('+last edit')
+    await click('[aria-label="下一个 Git 差异块"]')
+    expect(patch()).toContain('+last edit')
+    await click('[aria-label="暂存此块"]')
+    expect(patch()).toContain('+first edit')
+    expect(document.querySelectorAll(childChange)).toHaveLength(2)
+    expect(git('diff', '--cached')).toContain('+last edit')
+    expect(git('diff', '--cached')).not.toContain('+first edit')
+    await click(childChange)
+    expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+    await click('[aria-label="按块取消暂存"]')
+    expect(patch()).toContain('+last edit')
+    await click('[aria-label="取消暂存此块"]')
+    expect(document.querySelector('[data-tab-path^="diff:"]')).toBeNull()
+    expect(document.querySelectorAll(childChange)).toHaveLength(1)
+    expect(git('diff', '--cached')).toBe('')
+    expect(await readFile(file, 'utf8')).toBe(lines.join(''))
+    expect(calls).toEqual(['diff', 'hunk.stage', 'diff', 'hunk.unstage'])
+
+    // A file changed after previewing must never apply another patch by stale ordinal.
+    await click(childChange)
+    await act(async () => state.diff!.reviewActions!.staging!.preview(1, 31))
+    expect(patch()).toContain('+last edit')
+    await writeFile(file, lines.join('').replace('last edit', 'changed externally'))
+    await click('[aria-label="暂存此块"]')
+    expect(document.querySelector('.dvw-hunk-panel [role=alert]')?.textContent).toContain('差异已变化')
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="暂存此块"]')?.disabled).toBe(true)
+    expect(git('diff', '--cached')).toBe('')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 20_000)

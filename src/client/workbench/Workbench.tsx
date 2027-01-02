@@ -23,7 +23,8 @@ import { FileIcon } from '../workspace/FileIcon.tsx'
 import { branchErrorMessage, gitActionErrorNotice, noStagedCommitNotice, type GitActionNotice } from '../git/gitError.ts'
 import { MarkdownPreview, markdownHeadings } from '../preview/MarkdownPreview.tsx'
 import type { MarkdownHeading } from '../preview/MarkdownPreview.tsx'
-import { MonacoDiffEditor, MonacoEditor, type GitDiffStyle, isMacPlatform, loadMonaco, preloadMonaco, retainEditorModels } from '../editor/MonacoEditor.tsx'
+import { GitFileDiff } from '../git/GitFileDiff.tsx'
+import { MonacoEditor, type GitDiffStyle, isMacPlatform, loadMonaco, preloadMonaco, retainEditorModels } from '../editor/MonacoEditor.tsx'
 import { DshConversationMenu, DshConversationPanel, DshConversationTheme, DshReviewActions, type DshConversationMenus } from '../dsh/DshConversationPanel.tsx'
 import { installConversationNavigation } from '../dsh/conversationNavigation.ts'
 import { DshMark } from '../ui/DshMark.tsx'
@@ -64,7 +65,20 @@ import type { InlineCompletionMode } from '../../shared/inline-completion.ts'
 import type { InlineCompletionSettings } from '../editor/inlineCompletion.ts'
 import { isPathWithin, outermostTreeEntries, remapPath, remapTreeSelectionPaths, selectAllTreePaths, selectTreePath, type TreeSelection } from '../workspace/treeSelection.ts'
 
-interface Tab extends FileDocument { referenceUri?: string; instance?: symbol; dirty: boolean; draft: string; draftSession?: string; loaded?: boolean; loadError?: string; line?: number; endLine?: number; column?: number; highlight?: string; focusOnReveal?: boolean; external?: boolean; preview?: boolean; title?: string; diff?: GitDiff; diffSourcePath?:string; imageUrl?:string; documentPreview?:DocumentPreviewKind; documentUrl?:string }
+interface GitDiffTarget {
+  path: string
+  repository?: string
+  mode: 'worktree' | 'staged' | 'untracked'
+}
+
+function scopeGitDiff(diff: GitDiff, repository?: string): GitDiff {
+  if (!diff.blame || repository === undefined) return diff
+  const scoped = (source?: GitBlameSource) => source?.kind === 'commit' || source?.kind === 'index' || source?.kind === 'worktree'
+    ? { ...source, repository } : source
+  return { ...diff, blame: { original: scoped(diff.blame.original), modified: scoped(diff.blame.modified) } }
+}
+
+interface Tab extends FileDocument { gitTarget?: GitDiffTarget; referenceUri?: string; instance?: symbol; dirty: boolean; draft: string; draftSession?: string; loaded?: boolean; loadError?: string; line?: number; endLine?: number; column?: number; highlight?: string; focusOnReveal?: boolean; external?: boolean; preview?: boolean; title?: string; diff?: GitDiff; diffSourcePath?:string; imageUrl?:string; documentPreview?:DocumentPreviewKind; documentUrl?:string }
 function readWorkspaceDrafts(sessionId: string, cwd: string): Map<string, Tab> {
   const drafts = new Map<string, Tab>()
   const saved: unknown = JSON.parse(localStorage.getItem(`dvw:drafts:${sessionId}:${cwd}`) ?? '[]')
@@ -568,6 +582,10 @@ function Explorer(props: { onRename: TreeProps['onRename']; sessionId: string; c
       .catch(() => setStatuses(new Map()))
   }, [props.sessionId])
   const refreshStatusDebounced = useDebouncedCallback(refreshStatus, 500)
+  useEffect(() => {
+    window.addEventListener('dvw-git-index-changed', refreshStatus)
+    return () => window.removeEventListener('dvw-git-index-changed', refreshStatus)
+  }, [refreshStatus])
   useEffect(() => { refreshStatus(); const handler = () => refreshStatusDebounced(); window.addEventListener('dvw-files-changed', handler); return () => window.removeEventListener('dvw-files-changed', handler) }, [refreshStatus, refreshStatusDebounced])
   const startCreating = (kind: 'file' | 'directory', directory = selectedDirectory) => {
     setContext(undefined)
@@ -990,7 +1008,7 @@ interface GitPanelProps {
   modelAvailable: boolean
   modelHint: string
   onOpenFile(path: string): void
-  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: GitCommitPreview): void
+  onDiff(key: string, diff: GitDiff | undefined, title?: string, sourcePath?: string, preview?: GitCommitPreview, target?: GitDiffTarget): void
 }
 
 function Git(props: GitPanelProps & {
@@ -1023,19 +1041,12 @@ function Git(props: GitPanelProps & {
     }
     return `${repositoryPath}/${path}`
   }
-  const showDiff: GitPanelProps['onDiff'] = (key, diff, title, sourcePath, preview) => {
+  const showDiff: GitPanelProps['onDiff'] = (key, diff, title, sourcePath, preview, target) => {
     const scopedKey = repositoryPath && repositoryPath !== '.'
       ? (key.startsWith('commit:') ? 'commit:' : '') + JSON.stringify([repositoryPath, key])
       : key
-    if (diff?.blame !== undefined && repositoryPath !== undefined) {
-      const scopedBlame = (source?: GitBlameSource) => source?.kind === 'commit' || source?.kind === 'index' || source?.kind === 'worktree'
-        ? { ...source, repository: repositoryPath } : source
-      diff = { ...diff, blame: {
-        original: scopedBlame(diff.blame.original),
-        modified: scopedBlame(diff.blame.modified),
-      } }
-    }
-    props.onDiff(scopedKey, diff, title, sourcePath && workspacePathFor(sourcePath), preview && { ...preview, repository: repositoryPath })
+    props.onDiff(scopedKey, diff && scopeGitDiff(diff, repositoryPath), title, sourcePath && workspacePathFor(sourcePath),
+      preview && { ...preview, repository: repositoryPath }, target)
   }
   const [commits,setCommits]=useState<GitCommit[]>([]); const [actionError,setActionError]=useState<GitActionNotice>();const [busy,setBusy]=useState(false); const [expanded,setExpanded]=useState({staged:true,changes:true,graph:section==='graph'||!props.multipleRepositories});const [expandedCommit,setExpandedCommit]=useState<string>();const [commitFileMap,setCommitFileMap]=useState<Map<string,GitCommitFile[]>>(new Map());const [branchMenu,setBranchMenu]=useState(false);const [branches,setBranches]=useState<GitBranch[]>([]);const [newBranch,setNewBranch]=useState('');const [branchError,setBranchError]=useState<string>();const [generating,setGenerating]=useState(false);const [commitMenu,setCommitMenu]=useState(false)
   useEffect(()=>{if(section==='graph')props.onGraphExpandedChange?.(expanded.graph)},[expanded.graph,props.onGraphExpandedChange,section])
@@ -1125,10 +1136,38 @@ function Git(props: GitPanelProps & {
       }
     }
   }
+  useEffect(() => {
+    const indexChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId: string; repository?: string }>).detail
+      if (detail.sessionId === sessionId && detail.repository === repositoryPath) void refresh()
+    }
+    window.addEventListener('dvw-git-index-changed', indexChanged)
+    return () => window.removeEventListener('dvw-git-index-changed', indexChanged)
+  }, [sessionId, repositoryPath, refresh])
   const refreshDebounced = useDebouncedCallback(refresh, 500)
   useEffect(()=>{void refresh();return()=>{refreshVersion.current++}},[refresh])
   useEffect(()=>{const fn=()=>refreshDebounced();window.addEventListener('dvw-files-changed',fn);return()=>window.removeEventListener('dvw-files-changed',fn)},[refreshDebounced])
-  const action = async (name: string, path?: string, value?: string) => { setBusy(true);setActionError(undefined);try { const result = await api<GitStatus | GitDiff>('git.action',{...scope,action:name,path,value}); if(name==='diff'&&'diff'in result){const key=path??'';showDiff(value==='staged'?`staged:${key}`:key,result,key.split('/').at(-1)??key,key)} else {setStatus(result as GitStatus);await refresh();if(name==='clone')await props.onDiscover();window.dispatchEvent(new Event('dvw-files-changed'))} return true } catch(error){setActionError(gitActionErrorNotice(name,error,changed.length>0));return false}finally{setBusy(false)} }
+  const action = async (name: string, path?: string, value?: string) => {
+    setBusy(true)
+    setActionError(undefined)
+    try {
+      const result = await api<GitStatus | GitDiff>('git.action', { ...scope, action: name, path, value })
+      if (name === 'diff' && 'diff' in result && path !== undefined) {
+        const mode = value === 'staged' || value === 'untracked' ? value : 'worktree'
+        showDiff(mode === 'staged' ? `staged:${path}` : path, result, path.split('/').at(-1), path,
+          undefined, { path, mode, repository: repositoryPath })
+      } else {
+        setStatus(result as GitStatus)
+        await refresh()
+        if (name === 'clone') await props.onDiscover()
+        window.dispatchEvent(new Event('dvw-files-changed'))
+      }
+      return true
+    } catch (error) {
+      setActionError(gitActionErrorNotice(name, error, changed.length > 0))
+      return false
+    } finally { setBusy(false) }
+  }
   useEffect(()=>{if(!branchMenu)return;const close=()=>setBranchMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[branchMenu])
   useEffect(()=>{if(!commitMenu)return;const close=()=>setCommitMenu(false);const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')close()};window.addEventListener('pointerdown',close);window.addEventListener('keydown',escape);return()=>{window.removeEventListener('pointerdown',close);window.removeEventListener('keydown',escape)}},[commitMenu])
   useEffect(()=>{if(actionError===undefined)return;const escape=(event:KeyboardEvent)=>{if(event.key==='Escape')setActionError(undefined)};window.addEventListener('keydown',escape);return()=>window.removeEventListener('keydown',escape)},[actionError])
@@ -2679,6 +2718,43 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     window.addEventListener('keydown',keydown,true)
     return()=>window.removeEventListener('keydown',keydown,true)
   },[service,snapshot.visible])
+  const pendingHunks = useRef(new Set<string>())
+  const applyGitHunk = async (tab: Tab, index: number) => {
+    const target = tab.gitTarget
+    const staging = tab.diff?.staging
+    if (!sessionId || !target || !staging || !staging.hunks[index] ||
+      staging.mode !== target.mode || isRemoteFileUri(target.path)) return
+    const epoch = workspaceRequests.current.current()
+    const { path, repository } = target
+    const key = JSON.stringify([epoch, repository, path])
+    if (pendingHunks.current.has(key)) throw new Error('正在处理此文件的差异块。')
+    pendingHunks.current.add(key)
+    try {
+      const action = staging.mode === 'staged' ? 'hunk.unstage' : 'hunk.stage'
+      const fresh = await api<GitDiff>('git.action', {
+        sessionId, repository, action, path, value: JSON.stringify([staging.revision, String(index)]),
+      })
+      if (!workspaceRequests.current.isCurrent(epoch)) return
+      const diff = scopeGitDiff(fresh, repository)
+      setGroups(current => current.map(group => {
+        const tabs = group.tabs.flatMap(row => {
+          if (row.gitTarget?.repository !== repository || row.gitTarget?.path !== path) return [row]
+          // Changing the index invalidates both sides. Retain the refreshed view in place,
+          // and drop the opposite snapshot or a view with no differences left.
+          if (row.gitTarget.mode !== target.mode) return []
+          if (row.diff?.staging?.revision !== staging.revision) return [row]
+          if (!diff.diff) return []
+          return [{ ...row, diff, content: diff.diff, draft: diff.diff, size: diff.diff.length }]
+        })
+        return { ...group, tabs, active: tabs.some(row => row.path === group.active) ? group.active : tabs.at(-1)?.path }
+      }))
+    } finally {
+      pendingHunks.current.delete(key)
+      if (workspaceRequests.current.isCurrent(epoch)) {
+        window.dispatchEvent(new CustomEvent('dvw-git-index-changed', { detail: { sessionId, repository } }))
+      }
+    }
+  }
   const openCommitPreview=useCallback(({commit,path,repository}:GitCommitPreview,title?:string,sourcePath=path)=>{
     const key=`commit-file:${JSON.stringify([repository,commit,path])}`
     const params=new URLSearchParams({sessionId:sessionId??'',path,commit})
@@ -2689,11 +2765,11 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title:title??path.split('/').at(-1)??path,content:'',draft:'',revision:commit,size:0,dirty:false,loaded:true,binary:false,tooLarge:false,diffSourcePath:sourcePath,imageUrl:image?url:undefined,documentPreview,documentUrl:documentPreview===undefined?undefined:url}])
     leaveDshPanel();setActive(key)
   },[sessionId,leaveDshPanel])
-  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:GitCommitPreview)=>{const key=`diff:${path}`;const source=diffSourcePath??path
+  const openDiff=useCallback((path:string,diff:GitDiff|undefined,title?:string,diffSourcePath?:string,preview?:GitCommitPreview,gitTarget?:GitDiffTarget)=>{const key=`diff:${path}`;const source=diffSourcePath??path
     // Previewable documents open like VS Code's PDF/Office editors, including versions from commit history.
     if(preview!==undefined&&isPreviewDocumentPath(preview.path)){openCommitPreview(preview,title,source);return}
     if(diff===undefined)return
-    if(isPreviewDocumentPath(source)&&!path.startsWith('commit:')){openPath(source);return}const binary=isBinaryDiffPath(source)||diff.original.includes('\0')||diff.modified.includes('\0')||/^Binary files .* differ$/m.test(diff.diff);setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title,content:diff.diff,draft:diff.diff,revision:'',size:diff.diff.length,binary,tooLarge:false,dirty:false,diff:binary?undefined:diff,diffSourcePath:source}]);leaveDshPanel();setActive(key)},[openPath,openCommitPreview,leaveDshPanel])
+    if(isPreviewDocumentPath(source)&&!path.startsWith('commit:')){openPath(source);return}const binary=isBinaryDiffPath(source)||diff.original.includes('\0')||diff.modified.includes('\0')||/^Binary files .* differ$/m.test(diff.diff);setTabs(rows=>[...rows.filter(row=>row.path!==key),{path:key,title,content:diff.diff,draft:diff.diff,revision:'',size:diff.diff.length,binary,tooLarge:false,dirty:false,diff:binary?undefined:diff,diffSourcePath:source,gitTarget}]);leaveDshPanel();setActive(key)},[openPath,openCommitPreview,leaveDshPanel])
   useEffect(()=>{
     const listener=(event:Event)=>{
       const detail=(event as CustomEvent<string|{sessionId?:string;path?:string;line?:number;endLine?:number}>).detail
@@ -3185,7 +3261,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     const diffMarkdown = paneDiffMarkdown
     const showTextDiff = activeTab?.diff !== undefined && !(diffMarkdown && activeTab.preview)
     const diffControls = activeTab?.diff&&<>{diffMarkdown&&<div className="dvw-diff-preview-switch"><button className="dvw-mode-button" data-diff-view="diff" data-active={!activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:false}:tab))}><Icon name="diff"/> 差异</button><button className="dvw-mode-button" data-diff-view="preview" data-active={activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:true}:tab))}><Icon name="preview"/> 预览</button></div>}{!activeTab.preview&&<><button className="dvw-mode-button dvw-diff-mode-button" data-mode="inline" data-active={diffMode==='inline'} title="内联视图" aria-label="内联视图" aria-pressed={diffMode==='inline'} onClick={()=>selectDiffMode('inline')}><Icon name="diff-single"/> 内联</button><button className="dvw-mode-button dvw-diff-mode-button" data-mode="split" data-active={diffMode==='split'} title="并排视图" aria-label="并排视图" aria-pressed={diffMode==='split'} onClick={()=>selectDiffMode('split')}><Icon name="diff-sidebyside"/> 并排</button></>}</>
-    const diffVersions = activeTab?.path.startsWith('diff:staged:') ? ['HEAD', '暂存区'] as const
+    const diffVersions = activeTab?.gitTarget?.mode === 'staged' ? ['HEAD', '暂存区'] as const
       : activeTab?.path.startsWith('diff:commit:') ? ['原版本', '对比版本'] as const
       : ['暂存区', '工作区'] as const
 
@@ -3197,7 +3273,10 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     const inlineReviewChanges=activeReviewChanges.filter(change=>!change.created||activeReviewChanges.length===1)
     const rejectReview=(ids:string[])=>{if(activeTab!==undefined)void rejectReviewIn(group.id,activeTab,ids)}
     const selectHeading = (index: number) => { if (activeTab === undefined) return; setTabs(rows => rows.map(tab => tab.path === activeTab.path ? { ...tab, preview: true } : tab)); window.setTimeout(() => window.dispatchEvent(new CustomEvent('dvw-markdown-heading', { detail: index })), 50) }
-    return <><div className="dvw-tabs" data-empty={(tabs.length===0&&conversation===undefined&&dshPanelId===undefined)||undefined}><div className="dvw-tab-list" ref={focused?tabListRef:undefined}>{focused&&dshPanelId!==undefined&&<button className="dvw-tab" data-active={dshTabActive} data-dvw-dsh-tab="" title={`${dshPanelLabel(dshPanelId)}（DSH 官方页面）`} onClick={()=>setDshTabActive(true)}><span className="dvw-dsh-tab-mark"/><span className="dvw-tab-name">{dshPanelLabel(dshPanelId)}</span><span className="dvw-tab-close" onClick={event=>{event.stopPropagation();closeDshPanel()}}><Icon name="close"/></span></button>}{tabs.flatMap((tab,index)=>{const count=reviewEnabled?(reviewByPath.get(tab.path)?.length??0):0;const conflict=reviewEnabled&&(reviewByPath.get(tab.path)??[]).some(change=>reviewSnapshot.conflicts[change.id]!==undefined);return [index===conversationIndex?conversationButton:null,<button className="dvw-tab" data-active={tab.path===active&&!dshTabActive} data-review-conflict={conflict||undefined} key={tab.path} data-tab-path={tab.path} draggable onDragStart={event=>startTabDrag(event,group.id,tab)} onDragEnd={endTabDrag} title={conflict?`${tab.diffSourcePath??tab.path} · AI 改动与当前文件状态冲突`:tab.diffSourcePath??tab.path} onClick={()=>{setDshTabActive(false);setActive(tab.path)}} onAuxClick={event=>{if(event.button===1){event.preventDefault();close(tab)}}} onMouseDown={event=>{if(event.button===1)event.preventDefault()}} onContextMenu={event=>{event.preventDefault();setDshTabActive(false);setActive(tab.path);setTabMenu({x:event.clientX,y:event.clientY,path:tab.path})}}><FileIcon name={tabLabel(tab)} className="dvw-tab-icon"/><span className="dvw-tab-name">{tab.dirty?'● ':''}{tabLabel(tab)}</span>{count>0&&<span className="dvw-tab-review" data-conflict={conflict||undefined} title={`${count} 处 AI 改动待审阅`}>{count}</span>}<span className="dvw-tab-close" onClick={event=>{event.stopPropagation();close(tab)}}><Icon name="close"/></span></button>]})}{conversationIndex===tabs.length&&conversationButton}</div></div><div className="dvw-editor" data-dvw-focused-editor={focused||undefined} data-review={hasActiveReview||undefined} data-outline={markdownPreview&&outlineVisible&&headings.length>0} onKeyDownCapture={event=>{if(!hasActiveReview||activeTab===undefined||!(event.target instanceof Element)||event.target.closest('.monaco-editor')===null)return;const command=event.ctrlKey||event.metaKey;if(command&&!event.altKey&&!event.shiftKey&&event.key==='Enter'){event.preventDefault();event.stopPropagation();keepReview(activeReviewChanges.map(change=>change.id));return}if(command&&!event.altKey&&!event.shiftKey&&event.key==='Backspace'){event.preventDefault();event.stopPropagation();rejectReview(activeReviewChanges.map(change=>change.id));return}const singleModifier=navigator.userAgent.includes('Mac')?event.ctrlKey&&!event.metaKey&&!event.altKey:event.altKey&&!command;if(singleModifier&&!event.shiftKey&&(event.code==='KeyY'||event.code==='KeyN')){const change=inlineReviewChanges.find(item=>item.id===reviewActiveId)??inlineReviewChanges[0];if(change===undefined)return;event.preventDefault();event.stopPropagation();if(event.code==='KeyY')keepReview([change.id]);else rejectReview([change.id])}}}>{error&&<div className="dvw-error"><button className="dvw-icon" onClick={()=>setError(undefined)}><Icon name="close"/></button>{error}</div>}{markdownPreview&&outlineVisible&&headings.length>0&&<MarkdownOutline headings={headings} onClose={()=>setOutlineVisible(false)} onHeading={selectHeading}/>} {markdown&&activeTab&&<div className="dvw-editor-toolbar"><button className="dvw-icon dvw-outline-toggle" data-active={outlineVisible} title={outlineVisible?'关闭 Markdown 大纲':'显示 Markdown 大纲'} onClick={()=>setOutlineVisible(value=>!value)}><Icon name="list-tree"/></button><button className="dvw-mode-button" data-active={!activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:false}:tab))}><Icon name="code"/> 源码</button><button className="dvw-mode-button" data-active={activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:true}:tab))}><Icon name="preview"/> 预览</button></div>}{activeTab?.diff&&!showTextDiff&&<div className="dvw-editor-toolbar dvw-diff-toolbar">{diffControls}</div>}<div className="dvw-editor-body" data-toolbar={markdown||activeTab?.diff!==undefined} style={{top:(markdown&&!activeTab?.preview?35:0)+(activeTab?.diff&&!showTextDiff?35:0)}}>{conversation?.active?<div data-dvw-conversation-editor=""/>:activeTab===undefined?<div className="dvw-empty"><div><strong>DSH Workbench</strong><br/>从资源管理器或搜索结果打开文件<div className="dvw-start-tools"><button onClick={()=>{if(snapshot.bottomPanel!=='terminal')service.toggleBottomPanel('terminal');queueMicrotask(()=>service.runCommand('terminal.new'))}} disabled={!terminalAvailable}><Icon name="terminal"/>新建终端</button><button onClick={openSwitcher}><Icon name="folder-opened"/>打开工作区</button>{groups.length>1&&group.tabs.length===0&&conversation===undefined&&<button title="关闭当前空白编辑组" onClick={()=>closeEmptyGroup(group.id)}><Icon name="close"/>关闭</button>}</div></div></div>:activeTab.diff?diffMarkdown&&activeTab.preview?<MarkdownPreview source={activeTab.diff.modified} sessionId={sessionId} path={activeTab.diffSourcePath??''}/>:<MonacoDiffEditor uri={`${workspace?.cwd??''}/${activeTab.path}`} original={activeTab.diff.original} modified={activeTab.diff.modified} mode={diffMode} style={gitDiffStyle} viewControls={diffControls} versions={diffVersions} sourcePath={activeTab.diffSourcePath} blame={activeTab.diff.blame} blameSessionId={gitLineBlame?sessionId:undefined} reviewActions={gitReviewPath===undefined?undefined:{onAsk:range=>askFileToDsh(gitReviewPath,range)}} theme={colorScheme} fontSize={fontSize}/>:activeTab.imageUrl?<ImagePreview key={activeTab.path} src={activeTab.imageUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.documentPreview&&activeTab.documentUrl?<DocumentPreview key={activeTab.path} kind={activeTab.documentPreview} src={activeTab.documentUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.loaded===false?<div className="dvw-message">{activeTab.loadError===undefined?'正在加载文件…':<>{activeTab.loadError} <button type="button" onClick={()=>{setTabsIn(group.id,rows=>rows.map(row=>row.path===activeTab.path?{...row,loadError:undefined}:row));loadTab(activeTab.path,group.id)}}>重试读取文件</button></>}</div>:markdown&&activeTab.preview?<MarkdownPreview source={activeTab.draft} sessionId={sessionId} path={activeTab.path}/>:activeTab.binary||activeTab.tooLarge?<div className="dvw-message">{activeTab.binary?'二进制文件无法在文本编辑器或差异视图中打开':`文件超过 5 MiB：${activeTab.path}`}{activeTab.binary&&activeTab.diffSourcePath!==undefined&&!activeTab.path.startsWith('diff:commit:')&&<button onClick={()=>void openPath(activeTab.diffSourcePath!)}>打开文件</button>}</div>:<MonacoEditor viewScope={group.id} uri={activeTab.referenceUri??editorModelUri(workspace?.cwd??'',activeTab.path)} readOnly={activeTab.referenceUri!==undefined} aiCompletion={focused&&!showingDshPanel&&!switcherOpen&&!isRemoteFileUri(activeTab.path)?inlineCompletion:undefined} onCompletionError={setError} breakpoints={(debugState.breakpoints[activeTab.path]??[]).map(row=>row.line)} pausedLine={debugState.frames.find(frame=>{if(frame.path===undefined)return false;const norm=(v:string)=>v.replace(/\\/g,'/');return norm(frame.path).endsWith(norm(activeTab.path))})?.line} onToggleBreakpoint={line=>{if(sessionId!==undefined&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path))debugController.toggleBreakpoint(sessionId,activeTab.path,line)}} onAddToDsh={activeTab.referenceUri===undefined?selection=>addReferenceToDsh(activeTab.path,{selection}):undefined} value={activeTab.draft} theme={colorScheme} fontSize={fontSize} minimap={minimap} line={activeTab.line} endLine={activeTab.endLine} column={activeTab.column} highlight={activeTab.highlight} focusOnReveal={activeTab.focusOnReveal} blame={gitLineBlame&&sessionId&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path)?{sessionId,path:activeTab.path,revision:activeTab.revision,dirty:activeTab.dirty}:undefined} review={reviewEnabled&&inlineReviewChanges.length>0?{changes:inlineReviewChanges.map(change=>({...change,...(reviewSnapshot.conflicts[change.id]===undefined?{}:{conflict:reviewSnapshot.conflicts[change.id]})})),activeId:reviewActiveId,busy:reviewSnapshot.busy||reviewSnapshot.working,rejectDisabled:reviewSnapshot.busy||reviewSnapshot.working||activeTab.dirty,onFocus:setReviewActiveId,onKeep:changeId=>keepReview([changeId]),onReject:changeId=>rejectReview([changeId]),onAsk:change=>askFileToDsh(activeTab.path,locateReviewChange(activeTab.draft,change))}:undefined} onChange={draft=>updateDraft(activeTab.path,draft)} onSave={()=>void save(activeTab)}/>}</div></div></>
+    return <><div className="dvw-tabs" data-empty={(tabs.length===0&&conversation===undefined&&dshPanelId===undefined)||undefined}><div className="dvw-tab-list" ref={focused?tabListRef:undefined}>{focused&&dshPanelId!==undefined&&<button className="dvw-tab" data-active={dshTabActive} data-dvw-dsh-tab="" title={`${dshPanelLabel(dshPanelId)}（DSH 官方页面）`} onClick={()=>setDshTabActive(true)}><span className="dvw-dsh-tab-mark"/><span className="dvw-tab-name">{dshPanelLabel(dshPanelId)}</span><span className="dvw-tab-close" onClick={event=>{event.stopPropagation();closeDshPanel()}}><Icon name="close"/></span></button>}{tabs.flatMap((tab,index)=>{const count=reviewEnabled?(reviewByPath.get(tab.path)?.length??0):0;const conflict=reviewEnabled&&(reviewByPath.get(tab.path)??[]).some(change=>reviewSnapshot.conflicts[change.id]!==undefined);return [index===conversationIndex?conversationButton:null,<button className="dvw-tab" data-active={tab.path===active&&!dshTabActive} data-review-conflict={conflict||undefined} key={tab.path} data-tab-path={tab.path} draggable onDragStart={event=>startTabDrag(event,group.id,tab)} onDragEnd={endTabDrag} title={conflict?`${tab.diffSourcePath??tab.path} · AI 改动与当前文件状态冲突`:tab.diffSourcePath??tab.path} onClick={()=>{setDshTabActive(false);setActive(tab.path)}} onAuxClick={event=>{if(event.button===1){event.preventDefault();close(tab)}}} onMouseDown={event=>{if(event.button===1)event.preventDefault()}} onContextMenu={event=>{event.preventDefault();setDshTabActive(false);setActive(tab.path);setTabMenu({x:event.clientX,y:event.clientY,path:tab.path})}}><FileIcon name={tabLabel(tab)} className="dvw-tab-icon"/><span className="dvw-tab-name">{tab.dirty?'● ':''}{tabLabel(tab)}</span>{count>0&&<span className="dvw-tab-review" data-conflict={conflict||undefined} title={`${count} 处 AI 改动待审阅`}>{count}</span>}<span className="dvw-tab-close" onClick={event=>{event.stopPropagation();close(tab)}}><Icon name="close"/></span></button>]})}{conversationIndex===tabs.length&&conversationButton}</div></div><div className="dvw-editor" data-dvw-focused-editor={focused||undefined} data-review={hasActiveReview||undefined} data-outline={markdownPreview&&outlineVisible&&headings.length>0} onKeyDownCapture={event=>{if(!hasActiveReview||activeTab===undefined||!(event.target instanceof Element)||event.target.closest('.monaco-editor')===null)return;const command=event.ctrlKey||event.metaKey;if(command&&!event.altKey&&!event.shiftKey&&event.key==='Enter'){event.preventDefault();event.stopPropagation();keepReview(activeReviewChanges.map(change=>change.id));return}if(command&&!event.altKey&&!event.shiftKey&&event.key==='Backspace'){event.preventDefault();event.stopPropagation();rejectReview(activeReviewChanges.map(change=>change.id));return}const singleModifier=navigator.userAgent.includes('Mac')?event.ctrlKey&&!event.metaKey&&!event.altKey:event.altKey&&!command;if(singleModifier&&!event.shiftKey&&(event.code==='KeyY'||event.code==='KeyN')){const change=inlineReviewChanges.find(item=>item.id===reviewActiveId)??inlineReviewChanges[0];if(change===undefined)return;event.preventDefault();event.stopPropagation();if(event.code==='KeyY')keepReview([change.id]);else rejectReview([change.id])}}}>{error&&<div className="dvw-error"><button className="dvw-icon" onClick={()=>setError(undefined)}><Icon name="close"/></button>{error}</div>}{markdownPreview&&outlineVisible&&headings.length>0&&<MarkdownOutline headings={headings} onClose={()=>setOutlineVisible(false)} onHeading={selectHeading}/>} {markdown&&activeTab&&<div className="dvw-editor-toolbar"><button className="dvw-icon dvw-outline-toggle" data-active={outlineVisible} title={outlineVisible?'关闭 Markdown 大纲':'显示 Markdown 大纲'} onClick={()=>setOutlineVisible(value=>!value)}><Icon name="list-tree"/></button><button className="dvw-mode-button" data-active={!activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:false}:tab))}><Icon name="code"/> 源码</button><button className="dvw-mode-button" data-active={activeTab.preview} onClick={()=>setTabs(rows=>rows.map(tab=>tab.path===activeTab.path?{...tab,preview:true}:tab))}><Icon name="preview"/> 预览</button></div>}{activeTab?.diff&&!showTextDiff&&<div className="dvw-editor-toolbar dvw-diff-toolbar">{diffControls}</div>}<div className="dvw-editor-body" data-toolbar={markdown||activeTab?.diff!==undefined} style={{top:(markdown&&!activeTab?.preview?35:0)+(activeTab?.diff&&!showTextDiff?35:0)}}>{conversation?.active?<div data-dvw-conversation-editor=""/>:activeTab===undefined?<div className="dvw-empty"><div><strong>DSH Workbench</strong><br/>从资源管理器或搜索结果打开文件<div className="dvw-start-tools"><button onClick={()=>{if(snapshot.bottomPanel!=='terminal')service.toggleBottomPanel('terminal');queueMicrotask(()=>service.runCommand('terminal.new'))}} disabled={!terminalAvailable}><Icon name="terminal"/>新建终端</button><button onClick={openSwitcher}><Icon name="folder-opened"/>打开工作区</button>{groups.length>1&&group.tabs.length===0&&conversation===undefined&&<button title="关闭当前空白编辑组" onClick={()=>closeEmptyGroup(group.id)}><Icon name="close"/>关闭</button>}</div></div></div>:activeTab.diff?diffMarkdown&&activeTab.preview?<MarkdownPreview source={activeTab.diff.modified} sessionId={sessionId} path={activeTab.diffSourcePath??''}/>:<GitFileDiff key={activeTab.path} uri={`${workspace?.cwd??''}/${activeTab.path}`} diff={activeTab.diff}
+      applyHunk={activeTab.gitTarget && !isRemoteFileUri(activeTab.gitTarget.path) && activeTab.diff.staging?.mode === activeTab.gitTarget.mode
+        ? index => applyGitHunk(activeTab, index) : undefined}
+      mode={diffMode} style={gitDiffStyle} viewControls={diffControls} versions={diffVersions} sourcePath={activeTab.diffSourcePath} blameSessionId={gitLineBlame?sessionId:undefined} reviewActions={gitReviewPath===undefined?undefined:{onAsk:range=>askFileToDsh(gitReviewPath,range)}} theme={colorScheme} fontSize={fontSize}/>:activeTab.imageUrl?<ImagePreview key={activeTab.path} src={activeTab.imageUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.documentPreview&&activeTab.documentUrl?<DocumentPreview key={activeTab.path} kind={activeTab.documentPreview} src={activeTab.documentUrl} path={activeTab.diffSourcePath??activeTab.path} view={previewView(group.id,activeTab.path)}/>:activeTab.loaded===false?<div className="dvw-message">{activeTab.loadError===undefined?'正在加载文件…':<>{activeTab.loadError} <button type="button" onClick={()=>{setTabsIn(group.id,rows=>rows.map(row=>row.path===activeTab.path?{...row,loadError:undefined}:row));loadTab(activeTab.path,group.id)}}>重试读取文件</button></>}</div>:markdown&&activeTab.preview?<MarkdownPreview source={activeTab.draft} sessionId={sessionId} path={activeTab.path}/>:activeTab.binary||activeTab.tooLarge?<div className="dvw-message">{activeTab.binary?'二进制文件无法在文本编辑器或差异视图中打开':`文件超过 5 MiB：${activeTab.path}`}{activeTab.binary&&activeTab.diffSourcePath!==undefined&&!activeTab.path.startsWith('diff:commit:')&&<button onClick={()=>void openPath(activeTab.diffSourcePath!)}>打开文件</button>}</div>:<MonacoEditor viewScope={group.id} uri={activeTab.referenceUri??editorModelUri(workspace?.cwd??'',activeTab.path)} readOnly={activeTab.referenceUri!==undefined} aiCompletion={focused&&!showingDshPanel&&!switcherOpen&&!isRemoteFileUri(activeTab.path)?inlineCompletion:undefined} onCompletionError={setError} breakpoints={(debugState.breakpoints[activeTab.path]??[]).map(row=>row.line)} pausedLine={debugState.frames.find(frame=>{if(frame.path===undefined)return false;const norm=(v:string)=>v.replace(/\\/g,'/');return norm(frame.path).endsWith(norm(activeTab.path))})?.line} onToggleBreakpoint={line=>{if(sessionId!==undefined&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path))debugController.toggleBreakpoint(sessionId,activeTab.path,line)}} onAddToDsh={activeTab.referenceUri===undefined?selection=>addReferenceToDsh(activeTab.path,{selection}):undefined} value={activeTab.draft} theme={colorScheme} fontSize={fontSize} minimap={minimap} line={activeTab.line} endLine={activeTab.endLine} column={activeTab.column} highlight={activeTab.highlight} focusOnReveal={activeTab.focusOnReveal} blame={gitLineBlame&&sessionId&&activeTab.referenceUri===undefined&&!isRemoteFileUri(activeTab.path)?{sessionId,path:activeTab.path,revision:activeTab.revision,dirty:activeTab.dirty}:undefined} review={reviewEnabled&&inlineReviewChanges.length>0?{changes:inlineReviewChanges.map(change=>({...change,...(reviewSnapshot.conflicts[change.id]===undefined?{}:{conflict:reviewSnapshot.conflicts[change.id]})})),activeId:reviewActiveId,busy:reviewSnapshot.busy||reviewSnapshot.working,rejectDisabled:reviewSnapshot.busy||reviewSnapshot.working||activeTab.dirty,onFocus:setReviewActiveId,onKeep:changeId=>keepReview([changeId]),onReject:changeId=>rejectReview([changeId]),onAsk:change=>askFileToDsh(activeTab.path,locateReviewChange(activeTab.draft,change))}:undefined} onChange={draft=>updateDraft(activeTab.path,draft)} onSave={()=>void save(activeTab)}/>}</div></div></>
   }
 
   // ---- editor groups -------------------------------------------------------
@@ -3470,7 +3549,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       </div>}
     </section>}</>} {workspace && <SearchView key={JSON.stringify([sessionId, workspace.cwd])} sessionId={sessionId} cwd={workspace.cwd} visible={snapshot.view==='search' && primarySideVisible} focus={searchFocus} isDirty={hasUnsavedSearchFile} onChanged={refreshChangedTabs} onOpen={openFromView}/>} {sessionId!==undefined&&<SSHView onRename={renameWorkspaceEntry} key={`ssh:${sessionId}`} sessionId={sessionId} chatConnectionId={sshChatStatus?.target?.id} visible={snapshot.view==='ssh'&&primarySideVisible} isDirty={hasUnsavedSearchFile} onOpen={openFromView} onOpenSource={openSourceFromView}
       onAddToDsh={(connection, entry) => addReferenceToDsh(remoteFileUri(connection.id, entry.path), { directory: entry.kind === 'directory' })}
-      onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} cwd={workspace?.cwd ?? cwd} preferences={commitPreferences} changesView={gitChangesView} setChangesView={setGitChangesView} model={commitModel} key={JSON.stringify(['git', sessionId, workspace?.cwd ?? cwd])} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
+      onDiff={(path,diff,title,source,mode)=>openDiff(path,diff,title,source,undefined,{path:source,mode})} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} cwd={workspace?.cwd ?? cwd} preferences={commitPreferences} changesView={gitChangesView} setChangesView={setGitChangesView} model={commitModel} key={JSON.stringify(['git', sessionId, workspace?.cwd ?? cwd])} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={openDiff}/>}</aside>
     {nativeLayout.sideWidth>0&&<PanelResizer className="dvw-side-resizer" label="拖动调整侧边栏宽度" size={nativeLayout.sideWidth} min={Math.min(PRIMARY_SIDE_MIN_WIDTH,sideWidthLimit)} max={sideWidthLimit} defaultSize={Math.min(210,sideWidthLimit)} direction={1} hideBelow={Math.min(105,Math.floor(nativeLayout.sideWidth))} onHide={()=>setPrimarySideVisible(false)} onResize={resizeSide}/>}
     <main className="dvw-main" onDragOverCapture={paneDragOver} onDragLeaveCapture={paneDragLeave} onDropCapture={paneDropHandler}><div className="dvw-panes">{renderNode(displayedLayout)}</div>{snapshot.bottomPanel===undefined&&<div className="dvw-bottom-reveal" title="向上拖动打开终端" onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();service.toggleBottomPanel('terminal');const statusHeight=statusVisible?24:0;const heightAt=(clientY:number)=>Math.max(120,Math.min(window.innerHeight-160,window.innerHeight-clientY-statusHeight));const move=(e:PointerEvent)=>setPanelHeight(heightAt(e.clientY));const up=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',up)};window.addEventListener('pointermove',move);window.addEventListener('pointerup',up)}}/>}</main>
     {tabMenu&&menuTab&&<div className="dvw-context-menu dvw-tab-menu" role="menu" style={{left:Math.min(tabMenu.x,window.innerWidth-240),top:Math.min(tabMenu.y,window.innerHeight-180)}} onPointerDown={event=>event.stopPropagation()}>

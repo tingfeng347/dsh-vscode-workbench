@@ -355,3 +355,26 @@ it('keeps the selected change controls reachable from the edited pane', () => {
     split.dispose()
   }
 })
+
+it('opens the staging preview from a deleted line on the original side and an added line on the modified side', () => {
+  const staging = { reverse: false, preview: vi.fn() }
+  const actions: GitSplitReviewActions = { onAsk: vi.fn(), staging }
+  const { split, controls, left, flushFrame } = setup(0, actions)
+  try {
+    split.update([
+      { originalStartLineNumber: 1, originalEndLineNumber: 1, modifiedStartLineNumber: 0, modifiedEndLineNumber: 0, charChanges: undefined },
+      { originalStartLineNumber: 5, originalEndLineNumber: 0, modifiedStartLineNumber: 5, modifiedEndLineNumber: 6, charChanges: undefined },
+    ], false)
+    flushFrame()
+    left.selectLine(1)
+    const groups = controls.querySelectorAll<HTMLElement>('.dvw-diff-hunk-actions')
+    expect(groups[0]!.hidden).toBe(false)
+    groups[0]!.querySelector<HTMLButtonElement>('[data-action=stage]')!.click()
+    expect(staging.preview).toHaveBeenCalledWith(0, 1)
+    staging.reverse = true
+    split.refreshActions()
+    groups[1]!.querySelector<HTMLButtonElement>('[aria-label="预览并取消暂存此块"]')!.click()
+    expect(staging.preview).toHaveBeenLastCalledWith(1, 5)
+    expect(actions.onAsk).not.toHaveBeenCalled()
+  } finally { split.dispose() }
+})

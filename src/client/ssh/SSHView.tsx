@@ -118,6 +118,9 @@ function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDis
       if (rows === undefined) byPath.set(match.path, [match])
       else rows.push(match)
     }
+    const operation = replacement === '' ? '删除' : '替换'
+    const target = `${connection.user ? connection.user + '@' : ''}${connection.hostName} · ${connection.root}`
+    if (!window.confirm(`${target}\n确定${operation} ${byPath.size} 个远程文件中的 ${matches.length} 处匹配内容吗？`)) return
     writing.current = true
     setReplacing(true)
     setStatus('正在替换…')
@@ -132,7 +135,7 @@ function RemoteSearch({ sessionId, connection, isDirty, onOpen, onChanged, onDis
             column: row.column,
             length: row.match.length,
             lineHash: row.lineHash,
-            text: replacement.replace(/\$0/g, row.match),
+            text: replacement.replace(/\$0/g, () => row.match),
           })),
         })),
       })

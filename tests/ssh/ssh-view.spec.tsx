@@ -556,3 +556,54 @@ it('downloads remote files and uploads drops to the directory under the pointer'
   expect(params.get('name')).toBe('data.bin')
   expect(body).toBe(binary)
 })
+
+it.each(['', 'new'])('confirms the SSH target and the scope before replacing with %j', async replacement => {
+  const connection: SshConnection = {
+    id: 'c', label: 'demo', host: 'demo', hostName: 'demo.example.com', user: 'test',
+    root: '/srv/app', connectedAt: '2026-11-23T00:00:00Z',
+  }
+  const confirm = vi.fn(() => false)
+  const requests: unknown[] = []
+  vi.stubGlobal('confirm', confirm)
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const method = url.split('/').at(-1)
+    if (method === 'ssh.search.replace') {
+      requests.push(JSON.parse(String(init?.body)))
+      return Response.json({ ok: true, value: { changed: ['src/app.ts'], failures: [] } })
+    }
+    const value = method === 'ssh.hosts' ? { hosts: [] }
+      : method === 'ssh.connections' ? [connection]
+      : method === 'ssh.search' ? {
+        matches: [{ path: 'src/app.ts', line: 1, column: 1, preview: 'remote', match: 'remote', lineHash: 'hash' }],
+        limited: false,
+      } : []
+    return Response.json({ ok: true, value })
+  }))
+  const node = document.createElement('div')
+  document.body.append(node)
+  root = createRoot(node)
+  await act(async () => {
+    root!.render(<SSHView sessionId="s" visible isDirty={() => false} onOpen={() => {}} onDiff={() => {}} onChanged={() => {}} onTerminal={() => {}}/>)
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-remote-section="search"]')!.click())
+  const query = document.querySelector<HTMLInputElement>('[aria-label="远程搜索"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(query, 'remote')
+    query.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索远程文件"]')!.click())
+  expect(document.querySelector('.dvw-ssh-result')).not.toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="全部替换"]')!.click())
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('test@demo.example.com · /srv/app'))
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('删除 1 个远程文件中的 1 处匹配内容'))
+  expect(requests).toHaveLength(0)
+  const input = document.querySelector<HTMLInputElement>('[aria-label="远程替换"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, replacement)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  confirm.mockReturnValue(true)
+  await act(async () => document.querySelector<HTMLButtonElement>('[title="全部替换"]')!.click())
+  expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining(replacement ? '确定替换' : '确定删除'))
+  expect(requests).toMatchObject([{ files: [{ path: 'src/app.ts', edits: [{ text: replacement }] }] }])
+})

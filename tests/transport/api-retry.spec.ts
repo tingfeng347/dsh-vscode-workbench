@@ -52,3 +52,21 @@ describe('shared API session retry', () => {
     expect(calls).toBe(11)
   }, 20_000)
 })
+
+it.each([
+  ['git.action', { action: 'commit' }], ['git.action', { action: 'hunk.stage' }],
+  ['fs.save', { path: 'a.txt' }], ['fs.delete', { path: 'a.txt' }], ['fs.rename', {}],
+  ['ssh.search.replace', {}], ['ssh.git', { action: 'push' }], ['review.reject', {}], ['future.method', {}],
+] as const)('does not replay %s after losing its response (%j)', async (method, body) => {
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(answer(true, {}))
+  vi.stubGlobal('fetch', fetch)
+  await expect(api(method, body)).rejects.toMatchObject({ code: 'network', message: expect.stringContaining('操作结果未知') })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+it.each(['workspace', 'git.action', 'ssh.git'])('retries a read after a network error for %s', async method => {
+  const fetch = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(answer(true, 'ok'))
+  vi.stubGlobal('fetch', fetch)
+  await expect(api(method, { action: 'diff' })).resolves.toBe('ok')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})

@@ -8,12 +8,13 @@ import { FileIcon } from '../workspace/FileIcon.tsx'
 import { Icon } from '../ui/Icon.tsx'
 import { errorText, fileParts, remoteFileUri, sshDisconnected } from './ssh.ts'
 
-export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSource, onAddToDsh, onDisconnected }: {
+export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSource, onRename, onAddToDsh, onDisconnected }: {
   sessionId: string
   connection: SshConnection
   visible: boolean
   onOpen(path: string): void
   onOpenSource?(path: string): void
+  onRename?(path: string, nextPath: string): Promise<void>
   onAddToDsh?: (connection: SshConnection, entry: FileEntry) => void
   onDisconnected(connectionId: string): void
 }) {
@@ -132,9 +133,14 @@ export function RemoteTree({ sessionId, connection, visible, onOpen, onOpenSourc
     if (entry.kind === undefined && path === nextPath) { setEditing(undefined); return }
     setEditing(undefined)
     try {
-      if (entry.kind === undefined) await api('fs.rename', { sessionId, path, nextPath })
-      else await api('fs.create', { sessionId, path: nextPath, kind: entry.kind })
-      refresh(directory, [path, nextPath])
+      if (entry.kind === undefined && onRename) {
+        await onRename(path, nextPath)
+        refresh(directory)
+      } else {
+        if (entry.kind === undefined) await api('fs.rename', { sessionId, path, nextPath })
+        else await api('fs.create', { sessionId, path: nextPath, kind: entry.kind })
+        refresh(directory, [path, nextPath])
+      }
     } catch (cause) {
       if (sshDisconnected(cause)) onDisconnected(connection.id)
       else setOperation({ status: errorText(cause), failed: true })

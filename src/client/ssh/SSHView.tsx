@@ -14,6 +14,7 @@ interface Props {
   chatConnectionId?: string
   isDirty(path: string): boolean
   onOpenSource?(path: string): void
+  onRename?(path: string, nextPath: string): Promise<void>
   onOpen(path: string, line?: number, column?: number, match?: string): void
   onAddToDsh?(connection: SshConnection, entry: FileEntry): void
   onDiff(key: string, diff: GitDiff, title: string, sourcePath: string): void
@@ -414,7 +415,7 @@ function ConnectionFailureDialog({ host, detail, retrying, onRetry, onClose }: {
   </dialog>
 }
 
-export function SSHView({ sessionId, visible, chatConnectionId, isDirty, onOpen, onOpenSource, onAddToDsh, onDiff, onChanged, onTerminal }: Props) {
+export function SSHView({ sessionId, visible, chatConnectionId, isDirty, onOpen, onOpenSource, onRename, onAddToDsh, onDiff, onChanged, onTerminal }: Props) {
   const [hosts, setHosts] = useState<SshHost[]>([])
   const [history, setHistory] = useState<SshHistoryEntry[]>(readSshHistory)
   const [passwordPrompt, setPasswordPrompt] = useState<string>()
@@ -754,7 +755,7 @@ export function SSHView({ sessionId, visible, chatConnectionId, isDirty, onOpen,
           ><Icon name={tab.icon}/></button>)}
         </div>
         <div className="dvw-ssh-panel" hidden={!workspaceExpanded}>
-          <RemoteTree key={`tree:${connection.id}`} sessionId={sessionId} connection={connection} visible={visible && workspaceExpanded && showingFiles} onOpen={onOpen} onOpenSource={onOpenSource} onAddToDsh={onAddToDsh} onDisconnected={connectionLost}/>
+          <RemoteTree onRename={onRename} key={`tree:${connection.id}`} sessionId={sessionId} connection={connection} visible={visible && workspaceExpanded && showingFiles} onOpen={onOpen} onOpenSource={onOpenSource} onAddToDsh={onAddToDsh} onDisconnected={connectionLost}/>
           {workspaceExpanded && workspacePanel === 'search' && <RemoteSearch key={`search:${connection.id}`} sessionId={sessionId} connection={connection} isDirty={isDirty} onOpen={onOpen} onChanged={onChanged} onDisconnected={() => connectionLost(connection.id)}/>}
           {workspaceExpanded && workspacePanel === 'git' && <RemoteGit key={`git:${connection.id}`} sessionId={sessionId} connection={connection} onDiff={onDiff} onDisconnected={() => connectionLost(connection.id)}/>}
         </div>

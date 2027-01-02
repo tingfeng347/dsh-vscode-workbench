@@ -67,17 +67,21 @@ export function selectAllTreePaths(visiblePaths: readonly string[]): TreeSelecti
   }
 }
 
-/** Move selected paths after an Explorer rename while preserving their tree order. */
+export function isPathWithin(path: string, parent: string): boolean {
+  return path === parent || path.startsWith(`${parent}/`)
+}
+
+/** Apply a successful file or directory rename to a workspace-relative path or SSH URI. */
+export function remapPath(path: string, oldPath: string, nextPath: string): string {
+  return isPathWithin(path, oldPath) ? nextPath + path.slice(oldPath.length) : path
+}
+
 export function remapTreeSelectionPaths(current: TreeSelection, oldPath: string, nextPath: string): TreeSelection {
-  const remap = (path: string | undefined): string | undefined => {
-    if (path === oldPath) return nextPath
-    if (path?.startsWith(`${oldPath}/`)) return `${nextPath}${path.slice(oldPath.length)}`
-    return path
-  }
+  const remap = (path: string) => remapPath(path, oldPath, nextPath)
   return {
-    selected: new Set([...current.selected].map(path => remap(path) ?? path)),
-    anchor: remap(current.anchor),
-    focus: remap(current.focus),
+    selected: new Set([...current.selected].map(remap)),
+    anchor: current.anchor === undefined ? undefined : remap(current.anchor),
+    focus: current.focus === undefined ? undefined : remap(current.focus),
   }
 }
 

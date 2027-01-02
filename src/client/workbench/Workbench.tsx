@@ -62,7 +62,7 @@ import { applyFloatGesture, clampFloatRect, defaultFloatRect, FLOAT_BAR_HEIGHT, 
 import type { CommitDetail, CommitLanguage, CommitMessagePreferences, CommitModelCatalog, CommitModelOption, CommitModelSelection } from '../../shared/commit-message.ts'
 import type { InlineCompletionMode } from '../../shared/inline-completion.ts'
 import type { InlineCompletionSettings } from '../editor/inlineCompletion.ts'
-import { outermostTreeEntries, remapTreeSelectionPaths, selectAllTreePaths, selectTreePath, type TreeSelection } from '../workspace/treeSelection.ts'
+import { isPathWithin, outermostTreeEntries, remapPath, remapTreeSelectionPaths, selectAllTreePaths, selectTreePath, type TreeSelection } from '../workspace/treeSelection.ts'
 
 interface Tab extends FileDocument { referenceUri?: string; instance?: symbol; dirty: boolean; draft: string; draftSession?: string; loaded?: boolean; loadError?: string; line?: number; endLine?: number; column?: number; highlight?: string; focusOnReveal?: boolean; external?: boolean; preview?: boolean; title?: string; diff?: GitDiff; diffSourcePath?:string; imageUrl?:string; documentPreview?:DocumentPreviewKind; documentUrl?:string }
 function readWorkspaceDrafts(sessionId: string, cwd: string): Map<string, Tab> {
@@ -71,14 +71,14 @@ function readWorkspaceDrafts(sessionId: string, cwd: string): Map<string, Tab> {
   if (!Array.isArray(saved)) return drafts
   for (const row of saved) {
     if (!row || typeof row.path !== 'string' || typeof row.content !== 'string' || typeof row.draft !== 'string' ||
-        typeof row.revision !== 'string' || row.path.startsWith('diff:') || row.draft === row.content) continue
-    drafts.set(row.path, { ...unloadedTab(row.path), content: row.content, draft: row.draft, revision: row.revision, dirty: true, loaded: true, draftSession: sessionId })
+        typeof row.revision !== 'string' || row.path.startsWith('diff:') || (row.draft === row.content && row.external !== true)) continue
+    drafts.set(row.path, { ...unloadedTab(row.path), content: row.content, draft: row.draft, revision: row.revision, external: row.external === true, dirty: true, loaded: true, draftSession: sessionId })
   }
   return drafts
 }
 function writeWorkspaceDrafts(sessionId: string, cwd: string, drafts: Map<string, Tab>) {
   localStorage.setItem(`dvw:drafts:${sessionId}:${cwd}`, JSON.stringify(
-    [...drafts.values()].map(({ path, content, draft, revision }) => ({ path, content, draft, revision })),
+    [...drafts.values()].map(({ path, content, draft, revision, external }) => ({ path, content, draft, revision, external: external || undefined })),
   ))
 }
 
@@ -107,10 +107,9 @@ interface TreeProps {
   onContextSelect(row: FileEntry, event: ReactMouseEvent<HTMLElement>): void
   onCreate(kind: 'file' | 'directory', directory: string): void
   onDelete(entries: readonly FileEntry[]): void
-  onRenamed(oldPath: string, nextPath: string): void
+  onRename(oldPath: string, nextPath: string): Promise<void>
   onOpen(path: string): void
   onOpenSource(path: string): void
-  onChange(): void
   onUpload(directory: string, files: FileList): void
   onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void
 }
@@ -384,13 +383,13 @@ function entryDragOver(event: DragEvent, directory: string, element: HTMLElement
   event.preventDefault(); event.dataTransfer.dropEffect = 'move'; markMoveTarget(element, expand)
   return true
 }
-async function dropEntry(event: DragEvent, sessionId: string, directory: string) {
+async function dropEntry(event: DragEvent, onRename: TreeProps['onRename'], directory: string) {
   const entry = draggedEntry
   if (entry === undefined) return
   event.preventDefault(); event.stopPropagation(); endEntryDrag()
   if (!canMoveTo(entry.path, directory)) return
   const nextPath = movedPath(entry.path, directory)
-  try { await api('fs.rename', { sessionId, path: entry.path, nextPath }); window.dispatchEvent(new CustomEvent('dvw-files-changed', { detail: [entry.path, nextPath] })) } catch (error) { alert(error instanceof Error ? error.message : String(error)) }
+  try { await onRename(entry.path, nextPath) } catch (error) { alert(error instanceof Error ? error.message : String(error)) }
 }
 
 /** Visible paths in render order, including rows from expanded descendant trees. */
@@ -415,7 +414,7 @@ function visibleTreeEntries(tree: Element | null | undefined): FileEntry[] {
   })
 }
 
-function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, selectedPaths, selectedEntries, statuses, onToggle, onSelect, onContextSelect, onCreate, onDelete, onRenamed, onOpen, onOpenSource, onChange, onUpload, onAddToDsh, creating, onCreatingChange, onCreatingCancel, onCreatingSubmit }: TreeProps & { creating?: CreatingEntry; onCreatingChange(value: string): void; onCreatingCancel(): void; onCreatingSubmit(): void }) {
+function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, selectedPaths, selectedEntries, statuses, onToggle, onSelect, onContextSelect, onCreate, onDelete, onRename, onOpen, onOpenSource, onUpload, onAddToDsh, creating, onCreatingChange, onCreatingCancel, onCreatingSubmit }: TreeProps & { creating?: CreatingEntry; onCreatingChange(value: string): void; onCreatingCancel(): void; onCreatingSubmit(): void }) {
   const [rows, setRows] = useState<FileEntry[]>([]); const [error, setError] = useState<string>(); const [dropTarget, setDropTarget] = useState(false); const [context, setContext] = useState<{ entry: FileEntry; x: number; y: number }>(); const [renaming, setRenaming] = useState<{ path: string; value: string }>()
   useEffect(() => { setContext(undefined); setRenaming(undefined) }, [showHidden])
   const listing = useRef<AbortController>(undefined)
@@ -438,16 +437,26 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
     const handler = (event:Event) => { const paths=(event as CustomEvent<string[]>).detail; if(!Array.isArray(paths)||directoryAffected(path,paths))load() }; window.addEventListener('dvw-files-changed', handler); return () => window.removeEventListener('dvw-files-changed', handler)
   }, [load])
   useEffect(() => { if (context === undefined) return; const close = () => setContext(undefined); const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') close() }; window.addEventListener('pointerdown', close); window.addEventListener('keydown', escape); return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', escape) } }, [context])
-  const rename = async (entry: FileEntry) => { const value = renaming?.path === entry.path ? renaming.value.trim() : ''; setRenaming(undefined); if (value === '' || value === entry.name) return; const nextPath = renamedPath(entry.path, value); try { await api('fs.rename', { sessionId, path: entry.path, nextPath }); onRenamed(entry.path, nextPath); onChange() } catch (error) { alert(error instanceof Error ? error.message : String(error)) } }
+  const rename = async (entry: FileEntry) => {
+    const value = renaming?.path === entry.path ? renaming.value.trim() : ''
+    setRenaming(undefined)
+    if (!value || value === entry.name) return
+    if (value === '.' || value === '..' || value.includes('/')) {
+      alert('请输入有效的文件或文件夹名称。')
+      return
+    }
+    try { await onRename(entry.path, renamedPath(entry.path, value)) }
+    catch (error) { alert(error instanceof Error ? error.message : String(error)) }
+  }
   const entryDirectory = (row: FileEntry) => row.kind === 'directory' ? row.path : parentPath(row.path)
   // A folder highlights its whole block like VS Code; a file targets its parent folder's block (or the tree root).
   const entryTarget = (event: DragEvent, row: FileEntry) => { const entry = (event.currentTarget as HTMLElement).parentElement; return row.kind === 'directory' ? entry : entry?.parentElement?.closest<HTMLElement>('.dvw-tree-entry,.dvw-tree') }
   const drop = (event: DragEvent, directory: string) => { event.preventDefault(); event.stopPropagation(); setDropTarget(false); if (event.dataTransfer.files.length > 0) onUpload(directory, event.dataTransfer.files) }
   return <>{error && <div className="dvw-error">{error}</div>}{creating?.directory === path && <><div className="dvw-tree-row dvw-tree-create-row" style={{ paddingLeft: 6 + depth * 13 }}><span className="dvw-chevron"/><Icon name={creating.kind === 'directory' ? 'folder' : 'new-file'} className={`dvw-file-icon ${creating.kind === 'directory' ? 'folder' : ''}`}/><input className="dvw-tree-create-input" value={creating.value} autoFocus aria-label={creating.kind === 'directory' ? '新建文件夹名称' : '新建文件名称'} aria-invalid={creating.error !== undefined} placeholder={creating.kind === 'directory' ? '文件夹名称' : '文件名称'} onChange={event => onCreatingChange(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); onCreatingSubmit() } if (event.key === 'Escape') { event.preventDefault(); onCreatingCancel() } }} onBlur={onCreatingCancel}/></div>{creating.error && <div className="dvw-tree-create-error" style={{ paddingLeft: 42 + depth * 13 }}>{creating.error}</div>}</>}{rows.filter(row => showHidden || !row.name.startsWith('.')).map(row => <div className="dvw-tree-entry" key={row.path}>
-    <div className="dvw-tree-row" role="treeitem" aria-selected={selectedPaths.size > 0 ? selectedPaths.has(row.path) : selected === row.path} data-tree-path={row.path} data-tree-kind={row.kind} data-tree-name={row.name} data-dvw-upload-directory={row.kind === 'directory' ? row.path : undefined} data-selected={(selectedPaths.size > 0 ? selectedPaths.has(row.path) : selected === row.path) || undefined} data-drop-target={dropTarget && row.kind === 'directory'} style={{ paddingLeft: 6 + depth * 13 }} onClick={event => onSelect(row, event)} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); onContextSelect(row, event); setContext({ entry: row, x: event.clientX, y: event.clientY }) }} draggable={renaming?.path !== row.path} onDragStart={event => startEntryDrag(event, sessionId, row)} onDragEnd={endEntryDrag} onDragEnter={event => { if (entryDragOver(event, entryDirectory(row), entryTarget(event, row), row.kind === 'directory' && !expanded.has(row.path) ? () => onToggle(row.path) : undefined)) return; if (row.kind === 'directory' && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); setDropTarget(true) } }} onDragOver={event => { if (entryDragOver(event, entryDirectory(row), entryTarget(event, row))) return; if (row.kind === 'directory' && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); setDropTarget(true) } }} onDragLeave={() => setDropTarget(false)} onDrop={event => { if (draggedEntry !== undefined) { void dropEntry(event, sessionId, entryDirectory(row)); return } if (row.kind === 'directory') drop(event, row.path) }}>
+    <div className="dvw-tree-row" role="treeitem" aria-selected={selectedPaths.size > 0 ? selectedPaths.has(row.path) : selected === row.path} data-tree-path={row.path} data-tree-kind={row.kind} data-tree-name={row.name} data-dvw-upload-directory={row.kind === 'directory' ? row.path : undefined} data-selected={(selectedPaths.size > 0 ? selectedPaths.has(row.path) : selected === row.path) || undefined} data-drop-target={dropTarget && row.kind === 'directory'} style={{ paddingLeft: 6 + depth * 13 }} onClick={event => onSelect(row, event)} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); onContextSelect(row, event); setContext({ entry: row, x: event.clientX, y: event.clientY }) }} draggable={renaming?.path !== row.path} onDragStart={event => startEntryDrag(event, sessionId, row)} onDragEnd={endEntryDrag} onDragEnter={event => { if (entryDragOver(event, entryDirectory(row), entryTarget(event, row), row.kind === 'directory' && !expanded.has(row.path) ? () => onToggle(row.path) : undefined)) return; if (row.kind === 'directory' && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); setDropTarget(true) } }} onDragOver={event => { if (entryDragOver(event, entryDirectory(row), entryTarget(event, row))) return; if (row.kind === 'directory' && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); setDropTarget(true) } }} onDragLeave={() => setDropTarget(false)} onDrop={event => { if (draggedEntry !== undefined) { void dropEntry(event, onRename, entryDirectory(row)); return } if (row.kind === 'directory') drop(event, row.path) }}>
       <span className="dvw-chevron">{row.kind === 'directory' && <Icon name={expanded.has(row.path) ? 'chevron-down' : 'chevron-right'}/>}</span><FileIcon name={row.name} directory={row.kind === 'directory'} expanded={expanded.has(row.path)}/>{renaming?.path === row.path ? <input className="dvw-tree-rename" value={renaming.value} autoFocus onClick={event => event.stopPropagation()} onChange={event => setRenaming({ path: row.path, value: event.target.value })} onKeyDown={event => { if (event.key === 'Enter') void rename(row); if (event.key === 'Escape') setRenaming(undefined) }} onBlur={() => setRenaming(undefined)}/> : <span className="dvw-tree-name">{row.name}</span>}{row.kind === 'file' && statuses.has(row.path) && <span className="dvw-tree-status" data-status={statuses.get(row.path)}>{statuses.get(row.path)}</span>}
     </div>
-    {row.kind === 'directory' && expanded.has(row.path) && <Tree {...{ sessionId, root, path: row.path, depth: depth + 1, expanded, showHidden, selected, selectedPaths, selectedEntries, statuses, onToggle, onSelect, onContextSelect, onCreate, onDelete, onRenamed, onOpen, onOpenSource, onChange, onUpload, onAddToDsh, creating, onCreatingChange, onCreatingCancel, onCreatingSubmit }} />}
+    {row.kind === 'directory' && expanded.has(row.path) && <Tree {...{ sessionId, root, path: row.path, depth: depth + 1, expanded, showHidden, selected, selectedPaths, selectedEntries, statuses, onToggle, onSelect, onContextSelect, onCreate, onDelete, onRename, onOpen, onOpenSource, onUpload, onAddToDsh, creating, onCreatingChange, onCreatingCancel, onCreatingSubmit }} />}
   </div>)}{context && (() => {
     const selectedForContext = selectedPaths.has(context.entry.path)
     const paths = selectedForContext && selectedPaths.size > 0 ? [...selectedPaths] : [context.entry.path]
@@ -475,7 +484,7 @@ function Tree({ sessionId, root, path, depth, expanded, showHidden, selected, se
   })()}</>
 }
 
-function Explorer(props: { sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void }) {
+function Explorer(props: { onRename: TreeProps['onRename']; sessionId: string; cwd?: string; selected?: string; onOpen(path: string): void; onOpenSource(path: string): void; onAddToDsh(entries: readonly Pick<FileEntry, 'path' | 'kind'>[]): void }) {
   // The row the user last clicked, which the Explorer shortcut adds to the DSH chat.
   const lastEntry = useRef<{ path: string; directory: boolean }>(undefined)
   // Like DSH's workspace directory browser, this client-side filter resets on each open.
@@ -659,10 +668,11 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
     const next = outermostTreeEntries(entries)
     if (next.length > 0) setPendingDelete(next)
   }
-  const renamedSelection = (oldPath: string, nextPath: string) => {
-    const remap = (path: string): string => path === oldPath
-      ? nextPath
-      : path.startsWith(`${oldPath}/`) ? `${nextPath}${path.slice(oldPath.length)}` : path
+  const renameEntry = async (oldPath: string, nextPath: string) => {
+    await props.onRename(oldPath, nextPath)
+    const remap = (path: string) => remapPath(path, oldPath, nextPath)
+    setExpanded(current => new Set([...current].map(remap)))
+    restoreQueue.current = restoreQueue.current.map(batch => batch.map(remap))
     setSelection(current => remapTreeSelectionPaths(current, oldPath, nextPath))
     setSelectionEntries(current => new Map([...current].map(([path, entry]) => {
       if (path !== oldPath && !path.startsWith(`${oldPath}/`)) return [path, entry]
@@ -770,8 +780,8 @@ function Explorer(props: { sessionId: string; cwd?: string; selected?: string; o
       if (event.target instanceof Element && event.target.closest('input,.dvw-context-menu')) return
       event.preventDefault()
       setContext({ x: event.clientX, y: event.clientY })
-    }} onKeyDown={treeKeyDown} onDragEnter={treeDrag} onDragOver={treeDrag} onDragLeave={event => { setDropTarget(false); if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) clearMoveTarget() }} onDrop={event => { if (draggedEntry !== undefined) { void dropEntry(event, props.sessionId, ''); return } drop(event) }}>
-      <Tree sessionId={props.sessionId} root={props.cwd ?? ''} path="" depth={0} expanded={expanded} showHidden={showHidden} selected={props.selected} selectedPaths={selection.selected} selectedEntries={selectedEntries} statuses={statuses} onToggle={path => { lastUserToggle.current = Date.now(); setExpanded(current => { const next = new Set(current); next.has(path) ? next.delete(path) : next.add(path); return next }) }} onOpenSource={props.onOpenSource} onSelect={selectRow} onContextSelect={contextSelectRow} onCreate={startCreating} onDelete={requestDelete} onRenamed={renamedSelection} onOpen={path => { lastEntry.current = { path, directory: false }; props.onOpen(path) }} onAddToDsh={props.onAddToDsh} onChange={() => window.dispatchEvent(new Event('dvw-files-changed'))} onUpload={(directory, files) => void upload(directory, files)} creating={creating} onCreatingChange={value => setCreating(current => current && ({ ...current, value, error: undefined }))} onCreatingCancel={() => setCreating(undefined)} onCreatingSubmit={() => void submitCreating()}/>
+    }} onKeyDown={treeKeyDown} onDragEnter={treeDrag} onDragOver={treeDrag} onDragLeave={event => { setDropTarget(false); if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) clearMoveTarget() }} onDrop={event => { if (draggedEntry !== undefined) { void dropEntry(event, renameEntry, ''); return } drop(event) }}>
+      <Tree sessionId={props.sessionId} root={props.cwd ?? ''} path="" depth={0} expanded={expanded} showHidden={showHidden} selected={props.selected} selectedPaths={selection.selected} selectedEntries={selectedEntries} statuses={statuses} onToggle={path => { lastUserToggle.current = Date.now(); setExpanded(current => { const next = new Set(current); next.has(path) ? next.delete(path) : next.add(path); return next }) }} onOpenSource={props.onOpenSource} onSelect={selectRow} onContextSelect={contextSelectRow} onCreate={startCreating} onDelete={requestDelete} onRename={renameEntry} onOpen={path => { lastEntry.current = { path, directory: false }; props.onOpen(path) }} onAddToDsh={props.onAddToDsh} onUpload={(directory, files) => void upload(directory, files)} creating={creating} onCreatingChange={value => setCreating(current => current && ({ ...current, value, error: undefined }))} onCreatingCancel={() => setCreating(undefined)} onCreatingSubmit={() => void submitCreating()}/>
     </div>
     {context && <div className="dvw-context-menu" role="menu" style={{ left: Math.min(context.x, window.innerWidth - 160), top: Math.min(context.y, window.innerHeight - 72) }} onPointerDown={event => event.stopPropagation()}>
       <button role="menuitem" onClick={() => startCreating('file', '')}><Icon name="new-file"/>新建文件</button>
@@ -2139,7 +2149,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
             const restored = group.tabs.map(tab => {
               const draft = drafts.get(tab.path)
               if (draft === undefined) return tab
-              return { ...tab, ...draft, instance: tab.instance, preview: tab.preview, external: tab.loaded && tab.revision !== draft.revision }
+              return { ...tab, ...draft, instance: tab.instance, preview: tab.preview, external: draft.external || (tab.loaded && tab.revision !== draft.revision) }
             })
             const tabs = group.id === target ? [...restored, ...missing] : restored
             return { ...group, tabs, active: group.active ?? tabs[0]?.path }
@@ -2277,9 +2287,11 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
       if (doc.binary || doc.tooLarge) {
         setTabsIn(groupId, rows => rows.map(row => row.path === path ? { ...row, loaded: true, ...(row.dirty ? {} : { binary: doc.binary, tooLarge: doc.tooLarge }), external: true } : row)); return
       }
-      setTabsIn(groupId, rows => rows.map(row => row.path !== path ? row : row.dirty
-        ? { ...row, external: row.revision !== doc.revision }
-        : { ...row, ...doc, draft: doc.content, loaded: true, external: false }))
+      setTabsIn(groupId, rows => rows.map(row => {
+        if (row.path !== path) return row
+        if (row.dirty && row.draft !== doc.content) return { ...row, external: row.revision !== doc.revision }
+        return { ...row, ...doc, draft: doc.content, loaded: true, dirty: false, external: false }
+      }))
     }).catch(error => {
       if (!current()) return
       if (isRemoteFileUri(path) && error instanceof ApiError && error.code === 'ssh-disconnected') {
@@ -2546,7 +2558,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
           const next=current.map(group=>({...group,tabs:group.tabs.map(tab=>{
             if(tab.path!==doc.path)return tab
             found=true
-            return {...tab,draft,dirty:draft!==tab.content,draftSession:lspScope.current.sessionId}
+            return {...tab,draft,dirty:tab.external===true||draft!==tab.content,draftSession:lspScope.current.sessionId}
           })}))
           if(found||draft===doc.content)return next
           return next.map(group=>group.id===focusedRef.current
@@ -2701,46 +2713,164 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     window.addEventListener('dvw-open-generated-file',listener)
     return()=>{window.removeEventListener('dvw-open-workspace-path',listener);window.removeEventListener('dvw-open-generated-file',listener)}
   },[sessionId,workspace?.cwd,sshChatStatus])
-  const savingTabs = useRef(new Set<string>())
+  type SaveJob = { epoch: number; next?: Tab; instances: Set<symbol | undefined> }
+  const savingTabs = useRef(new Map<string, SaveJob>())
   const cancelTabLoads = useCallback((path: string) => {
     const suffix = `\0${path}`
     for (const key of loadingTabs.current.keys()) if (key.endsWith(suffix)) loadingTabs.current.delete(key)
-  },[])
-  const save = async (tab: Tab) => {
-    if (sessionId === undefined || tab.referenceUri!==undefined || !tab.dirty || savingTabs.current.has(tab.path)) return
+  }, [])
+  const movingPaths = useRef(new Set<string>())
+  const renameWorkspaceEntry = useCallback(async (path: string, nextPath: string) => {
+    if (!sessionId || !workspace) throw new Error('请先打开工作区。')
     const epoch = workspaceRequests.current.current()
-    savingTabs.current.add(tab.path)
-    cancelTabLoads(tab.path)
+    const affected = (file: string) => isPathWithin(file, path) || isPathWithin(file, nextPath)
+    if ([...savingTabs.current.keys()].some(affected) || [...movingPaths.current].some(parent =>
+      affected(parent) || isPathWithin(path, parent) || isPathWithin(nextPath, parent))) {
+      throw new Error('文件正在保存或移动，请稍后重试。')
+    }
+    if (groupsRef.current.some(group => group.tabs.some(tab => isPathWithin(tab.path, nextPath)))) {
+      throw new Error('目标路径已在编辑器中打开，请先检查并关闭对应标签。')
+    }
+    movingPaths.current.add(path)
+    movingPaths.current.add(nextPath)
     try {
-      const doc = await api<FileDocument>('fs.save', { sessionId, path: tab.path, content: tab.draft, revision: tab.revision })
-      if (workspace !== undefined && tab.draftSession !== undefined && tab.draftSession !== sessionId) {
-        try {
-          const owner = tab.draftSession
-          const drafts = readWorkspaceDrafts(owner, workspace.cwd)
-          const saved = drafts.get(tab.path)
-          if (saved?.draft === tab.draft && saved.revision === tab.revision) {
-            drafts.delete(tab.path)
-            writeWorkspaceDrafts(owner, workspace.cwd, drafts)
-          }
-        } catch { /* The file is already saved. Its recovery copy can still be opened. */ }
-      }
+      await api('fs.rename', { sessionId, path, nextPath })
       if (!workspaceRequests.current.isCurrent(epoch)) return
-      cancelTabLoads(tab.path)
-      if(workspaceRoot!==undefined&&window.monaco!==undefined&&!isRemoteFileUri(tab.path)){
-        const uri=window.monaco.Uri.parse(projectModelPath(workspaceRoot,tab.path)).toString()
-        lspManager.current?.saved(uri,doc.content)
+      const remap = (value: string) => remapPath(value, path, nextPath)
+      const owners = new Set<string>()
+      for (const group of groupsRef.current) for (const tab of group.tabs) {
+        if (!isPathWithin(tab.path, path)) continue
+        cancelTabLoads(tab.path)
+        if (tab.dirty && tab.draftSession && tab.draftSession !== sessionId) owners.add(tab.draftSession)
       }
+      // A draft carried from another session is persisted under its original owner.
+      for (const owner of owners) {
+        try {
+          const drafts = readWorkspaceDrafts(owner, workspace.cwd)
+          for (const [old, draft] of [...drafts]) {
+            const target = remap(old)
+            if (target === old || drafts.has(target)) continue
+            drafts.delete(old)
+            drafts.set(target, { ...draft, path: target })
+          }
+          writeWorkspaceDrafts(owner, workspace.cwd, drafts)
+        } catch { setError('文件已改名，但无法更新原会话的草稿路径。') }
+      }
+      setGroups(current => current.map(group => ({
+        ...group,
+        active: group.active && remap(group.active),
+        tabs: group.tabs.map(tab => {
+          const target = remap(tab.path)
+          if (target === tab.path || tab.referenceUri) return tab
+          // Rebuild preview URLs and switch file type when an extension changed.
+          if (!tab.dirty && (tab.imageUrl || tab.documentPreview || tab.binary || tab.tooLarge ||
+            tab.path.split('/').at(-1) !== target.split('/').at(-1))) return unloadedTab(target)
+          return { ...tab, path: target, loadError: undefined }
+        }),
+      })))
+      window.dispatchEvent(new CustomEvent('dvw-files-changed', { detail: [path, nextPath] }))
+    } finally {
+      movingPaths.current.delete(path)
+      movingPaths.current.delete(nextPath)
+    }
+  }, [sessionId, workspace, cancelTabLoads])
+  const save = async (tab: Tab) => {
+    if (sessionId === undefined || tab.referenceUri !== undefined) return
+    const epoch = workspaceRequests.current.current()
+    const { path } = tab
+    if ([...movingPaths.current].some(parent => isPathWithin(path, parent))) {
+      setError('文件正在移动，请在移动完成后重新保存。')
+      return
+    }
+    const pending = savingTabs.current.get(path)
+    if (pending?.epoch === epoch) {
+      if (!pending.instances.has(tab.instance) && !groupsRef.current.some(group =>
+        group.tabs.some(row => row.path === path && pending.instances.has(row.instance)))) {
+        setError('此文件上一次保存尚未完成，请稍后核对文件并重新保存。')
+        return
+      }
+      pending.instances.add(tab.instance)
+      // Snapshot only explicit save requests. An undo can also request the pre-save content.
+      pending.next = tab
+      return
+    }
+    if (!tab.dirty) return
+    const instances = new Set(groupsRef.current.flatMap(group => group.tabs)
+      .filter(row => row.path === path).map(row => row.instance))
+    const job: SaveJob = { epoch, instances }
+    savingTabs.current.set(path, job)
+    let requested = tab
+    let revision = tab.revision
+    try {
+      for (;;) {
+        cancelTabLoads(path)
+        const doc = await api<FileDocument>('fs.save', { sessionId, path, content: requested.draft, revision })
+        if (workspace && requested.draftSession && requested.draftSession !== sessionId) {
+          try {
+            const owner = requested.draftSession
+            const drafts = readWorkspaceDrafts(owner, workspace.cwd)
+            const saved = drafts.get(path)
+            if (saved?.draft === requested.draft && saved.revision === requested.revision) {
+              drafts.delete(path)
+              writeWorkspaceDrafts(owner, workspace.cwd, drafts)
+            }
+          } catch { /* A recovery copy may remain after a successful save. */ }
+        }
+        if (!workspaceRequests.current.isCurrent(epoch)) return
+        cancelTabLoads(path)
+        if (workspaceRoot !== undefined && window.monaco !== undefined && !isRemoteFileUri(path)) {
+          const uri = window.monaco.Uri.parse(projectModelPath(workspaceRoot, path)).toString()
+          lspManager.current?.saved(uri, doc.content)
+        }
+        setGroups(current => {
+          if (!current.some(group => group.tabs.some(row => row.path === path && instances.has(row.instance)))) return current
+          return current.map(group => ({
+            ...group,
+            tabs: group.tabs.map(row => row.path === path
+              ? { ...row, ...doc, path, draft: row.draft, dirty: row.draft !== doc.content, external: false }
+              : row),
+          }))
+        })
+        const next = job.next
+        if (!next || next.draft === doc.content) return
+        if (!groupsRef.current.some(group => group.tabs.some(row => row.path === path && instances.has(row.instance)))) return
+        requested = next
+        job.next = undefined
+        revision = doc.revision
+      }
+    } catch (error) {
+      if (!workspaceRequests.current.isCurrent(epoch)) return
+      if (error instanceof ApiError && error.code === 'revision-conflict') {
+        setGroups(current => current.map(group => ({ ...group, tabs: group.tabs.map(row =>
+          row.path === path && instances.has(row.instance) ? { ...row, external: true, dirty: true } : row) })))
+        setError(`${path} 已在磁盘上更改，未覆盖磁盘内容。请核对当前草稿后再处理。`)
+      } else setError(String(error))
+    } finally {
+      if (savingTabs.current.get(path) === job) savingTabs.current.delete(path)
+    }
+  }
+  const reloadExternal = async (tab: Tab) => {
+    const { path } = tab
+    if (!sessionId || !tab.dirty || !tab.external || savingTabs.current.has(path)) return
+    if (!window.confirm(`重新载入 ${path} 的磁盘版本？所有分屏中这个文件的未保存更改都将丢弃。`)) return
+    setError(undefined)
+    const epoch = workspaceRequests.current.current()
+    try {
+      const doc = await api<FileDocument>('fs.read', { sessionId, path })
+      if (!workspaceRequests.current.isCurrent(epoch) || savingTabs.current.has(path)) return
+      if (doc.binary || doc.tooLarge) throw new Error('磁盘文件已无法作为文本打开，当前草稿已保留。')
+      cancelTabLoads(path)
       setGroups(current => {
-        if (!current.some(group => group.tabs.some(row => row.path === tab.path && row.instance === tab.instance))) return current
-        return current.map(group => ({
-          ...group,
-          tabs: group.tabs.map(row => row.path === tab.path
-            ? { ...row, ...doc, path: row.path, draft: row.draft, dirty: row.draft !== doc.content, external: false }
-            : row),
-        }))
+        // The user can continue typing, move the file or close it while the read is in flight.
+        const open = current.flatMap(group => group.tabs).filter(row => row.path === path)
+        if (!open.some(row => row.instance === tab.instance) ||
+          open.some(row => row.draft !== tab.draft || row.revision !== tab.revision)) return current
+        return current.map(group => ({ ...group, tabs: group.tabs.map(row => row.path !== path ? row :
+          { ...row, ...doc, path, draft: doc.content, dirty: false, external: false, loaded: true }) }))
       })
-    } catch (error) { if (workspaceRequests.current.isCurrent(epoch)) setError(String(error)) }
-    finally { savingTabs.current.delete(tab.path) }
+    } catch (error) {
+      if (workspaceRequests.current.isCurrent(epoch)) setError(String(error))
+    }
   }
   const updateDraft = (path: string, draft: string) => {
     setGroups(current => {
@@ -2753,7 +2883,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
           ...group,
           tabs: group.tabs.map(row => row === tab ? {
             ...row, content: source.content, revision: source.revision, size: source.size, loaded: true,
-            loadError: undefined, draft, dirty: draft !== source.content, draftSession: sessionId,
+            loadError: undefined, draft, dirty: source.external === true || draft !== source.content, draftSession: sessionId,
           } : row),
         }
       })
@@ -3330,7 +3460,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         ]}
         order={activityOrder} hidden={activityHidden}
         onOrderChange={setActivityOrder} onHiddenChange={setActivityHidden}/>
-    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntriesToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
+    <aside className="dvw-side" data-side-width={sideWidth}>{snapshot.view==='explorer'&&workspace!==undefined&&<><ExplorerView onRename={renameWorkspaceEntry} sessionId={sessionId} cwd={workspace.cwd} selected={active} onOpen={openFromView} onOpenSource={openSourceFromView} onAddToDsh={addEntriesToDsh}/>{outlinePath!==undefined&&<section className="dvw-outline dvw-symbol-outline">
       <button className="dvw-outline-head" type="button" aria-expanded={codeOutlineOpen} onClick={()=>setCodeOutlineOpen(value=>!value)}>
         <Icon name={codeOutlineOpen?'chevron-down':'chevron-right'}/> 大纲
       </button>
@@ -3338,7 +3468,7 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
         <CodeOutline symbols={codeOutline?.path===outlinePath?codeOutline.symbols:[]}
           onSelect={symbol=>openPath(outlinePath,symbol.selectionRange.startLineNumber,symbol.selectionRange.startColumn)}/>
       </div>}
-    </section>}</>} {workspace && <SearchView key={JSON.stringify([sessionId, workspace.cwd])} sessionId={sessionId} cwd={workspace.cwd} visible={snapshot.view==='search' && primarySideVisible} focus={searchFocus} isDirty={hasUnsavedSearchFile} onChanged={refreshChangedTabs} onOpen={openFromView}/>} {sessionId!==undefined&&<SSHView key={`ssh:${sessionId}`} sessionId={sessionId} chatConnectionId={sshChatStatus?.target?.id} visible={snapshot.view==='ssh'&&primarySideVisible} isDirty={hasUnsavedSearchFile} onOpen={openFromView} onOpenSource={openSourceFromView}
+    </section>}</>} {workspace && <SearchView key={JSON.stringify([sessionId, workspace.cwd])} sessionId={sessionId} cwd={workspace.cwd} visible={snapshot.view==='search' && primarySideVisible} focus={searchFocus} isDirty={hasUnsavedSearchFile} onChanged={refreshChangedTabs} onOpen={openFromView}/>} {sessionId!==undefined&&<SSHView onRename={renameWorkspaceEntry} key={`ssh:${sessionId}`} sessionId={sessionId} chatConnectionId={sshChatStatus?.target?.id} visible={snapshot.view==='ssh'&&primarySideVisible} isDirty={hasUnsavedSearchFile} onOpen={openFromView} onOpenSource={openSourceFromView}
       onAddToDsh={(connection, entry) => addReferenceToDsh(remoteFileUri(connection.id, entry.path), { directory: entry.kind === 'directory' })}
       onDiff={(path,diff,title,source)=>{leaveDshPanel();openDiff(path,diff,title,source)}} onChanged={refreshChangedTabs} onTerminal={(connection,options)=>{requestSshTerminal(connection);if(options?.open!==false&&snapshot.bottomPanel!=='ssh-terminal')service.toggleBottomPanel('ssh-terminal')}}/>} {(snapshot.view==='git'||(workspace&&statusVisible))&&<GitView visible={snapshot.view==='git'} statusSlot={statusVisible?gitStatusSlot:null} sessionId={sessionId} cwd={workspace?.cwd ?? cwd} preferences={commitPreferences} changesView={gitChangesView} setChangesView={setGitChangesView} model={commitModel} key={JSON.stringify(['git', sessionId, workspace?.cwd ?? cwd])} onOpenFile={openFromView} modelConfigured={commitModelConfigured} modelAvailable={commitModelAvailable} modelHint={commitModelHint} onDiff={(path,diff,title,source,preview)=>{leaveDshPanel();openDiff(path,diff,title,source,preview)}}/>}</aside>
     {nativeLayout.sideWidth>0&&<PanelResizer className="dvw-side-resizer" label="拖动调整侧边栏宽度" size={nativeLayout.sideWidth} min={Math.min(PRIMARY_SIDE_MIN_WIDTH,sideWidthLimit)} max={sideWidthLimit} defaultSize={Math.min(210,sideWidthLimit)} direction={1} hideBelow={Math.min(105,Math.floor(nativeLayout.sideWidth))} onHide={()=>setPrimarySideVisible(false)} onResize={resizeSide}/>}
@@ -3390,6 +3520,9 @@ const [fontSize,setFontSize]=useState(()=>{const saved=Math.round(Number(localSt
     <footer className="dvw-status"><div className="dvw-status-git" ref={setGitStatusSlot}/>{watchSkipped.length > 0 && <span className="dvw-status-warn" title={watchSkipped.map(row => `${row.path}（${row.reason === 'link' ? '符号链接' : row.reason === 'ignored' ? '已忽略' : row.reason}）`).join('\n')}>已跳过 {watchSkipped.length} 个不监听的路径</span>}<button type="button" className="dvw-icon dvw-status-problems" title="问题" aria-label="问题" onClick={()=>service.toggleBottomPanel('problems')}>
       <span><Icon name="error"/>{problems.filter(problem=>problem.marker.severity===8).length}</span>
       <span><Icon name="warning"/>{problems.filter(problem=>problem.marker.severity===4).length}</span>
-    </button><span className="dvw-status-path" title={workspace?.cwd??cwd}>{workspace?.cwd??cwd??''}</span>{activeTab?.referenceUri!==undefined&&<span><Icon name="lock"/> 只读</span>}{activeTab?.external&&<span>磁盘文件已变化</span>}<button className="dvw-status-action" title={debugPath===undefined?'先打开工作区内的源文件':'调试当前文件（F5）'} disabled={debugPath===undefined} onClick={()=>{ if(sessionId!==undefined&&debugPath!==undefined) debugController.start(sessionId,debugPath,'',debugController.getSnapshot().adapterId) }}>▶ 调试</button><button className="dvw-status-action" title={debugPath===undefined?'先打开工作区内的源文件':'直接运行当前文件（不调试）'} disabled={debugPath===undefined} onClick={()=>{ if(sessionId!==undefined&&debugPath!==undefined) debugController.run(sessionId,debugPath,'') }}>▷ 运行</button><button className="dvw-icon" style={{color:'inherit',marginLeft:'auto'}} onClick={()=>service.hide()}>返回 DSH</button></footer>
+    </button><span className="dvw-status-path" title={workspace?.cwd??cwd}>{workspace?.cwd??cwd??''}</span>{activeTab?.referenceUri!==undefined&&<span><Icon name="lock"/> 只读</span>}{activeTab?.external && activeTab.dirty && <>
+      <span>磁盘文件已变化</span>
+      <button type="button" className="dvw-status-action" title="重新载入磁盘版本" onClick={() => void reloadExternal(activeTab)}>重新载入</button>
+    </>}<button className="dvw-status-action" title={debugPath===undefined?'先打开工作区内的源文件':'调试当前文件（F5）'} disabled={debugPath===undefined} onClick={()=>{ if(sessionId!==undefined&&debugPath!==undefined) debugController.start(sessionId,debugPath,'',debugController.getSnapshot().adapterId) }}>▶ 调试</button><button className="dvw-status-action" title={debugPath===undefined?'先打开工作区内的源文件':'直接运行当前文件（不调试）'} disabled={debugPath===undefined} onClick={()=>{ if(sessionId!==undefined&&debugPath!==undefined) debugController.run(sessionId,debugPath,'') }}>▷ 运行</button><button className="dvw-icon" style={{color:'inherit',marginLeft:'auto'}} onClick={()=>service.hide()}>返回 DSH</button></footer>
   </div>
 }

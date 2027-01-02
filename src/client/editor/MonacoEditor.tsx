@@ -1,7 +1,7 @@
 import type { languages } from 'monaco-editor'
 import type { WorkbenchColorScheme } from '../workbench/service.ts'
 import { editorLanguageForPath } from '../lsp/lspLanguage.ts'
-import { colorInlineGitDiff, connectGitSplit, type GitDiffLineRange } from '../git/GitSplitDiff.ts'
+import { colorInlineGitDiff, connectGitSplit, type GitSplitReviewActions } from '../git/GitSplitDiff.ts'
 import type { GitDiff } from '../../shared/types.ts'
 import { clickedCodeLine, clickedDeletedLine, createGitLineBlame, lastBlameLine } from '../git/GitLineBlame.ts'
 import { Icon } from '../ui/Icon.tsx'
@@ -218,9 +218,7 @@ export type GitDiffStyle = 'classic' | 'ribbon'
 
 type DiffEditor = import('monaco-editor').editor.IStandaloneDiffEditor
 
-export interface GitDiffReviewActions {
-  onAsk(range: GitDiffLineRange): void
-}
+export type GitDiffReviewActions = GitSplitReviewActions
 
 export function MonacoDiffEditor(props: {
   uri: string
@@ -405,7 +403,7 @@ export function MonacoDiffEditor(props: {
   }, [props.fontSize])
   useEffect(() => {
     linked.current?.refreshActions()
-  }, [props.reviewActions !== undefined, props.mode])
+  }, [props.reviewActions !== undefined, props.reviewActions?.staging?.reverse, props.mode])
   useEffect(() => { window.monaco?.editor.setTheme(monacoThemeFor(props.theme)) }, [props.theme])
 
   return <div className="dvw-git-diff-view" data-jetbrains={ribbonStyle || undefined} data-theme={props.theme}>

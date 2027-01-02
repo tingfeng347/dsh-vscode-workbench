@@ -1437,7 +1437,7 @@ it('puts branch controls in the status bar and commit metadata in the hover card
   expect(document.querySelector('.dvw-commit-hover')).toBeNull()
 })
 
-async function setupMultipleRepositories() {
+async function setupMultipleRepositories(childChanges?: GitChange[]) {
   localStorage.setItem('dvw:workbench:snapshot:v1', JSON.stringify({ visible: true, view: 'git' }))
   const service = await setup(false, {})
   const originalFetch = vi.mocked(fetch).getMockImplementation()!
@@ -1445,6 +1445,7 @@ async function setupMultipleRepositories() {
   const changes = new Map(repositories.map(row => [row.path, [{
     path: 'same.txt', index: 'M', worktree: '.', staged: true, untracked: false,
   }] as GitChange[]]))
+  if (childChanges) changes.set('modules/child', childChanges)
   vi.mocked(fetch).mockImplementation(async (url, options) => {
     const body = JSON.parse(String(options?.body)) as { repository?: string; action?: string; value?: string }
     const method = String(url).split('/').at(-1)
@@ -2486,3 +2487,252 @@ it('opens HTML source in a text editor through the Explorer menu', async () => {
   await act(async () => action!.click())
   expect(state.editor?.uri).toBe('file:///tmp/audit/index.html')
 })
+
+it('queues the last explicit save with the fresh revision and leaves newer typing dirty', async () => {
+  await setup()
+  await act(async () => state.editor!.onChange('A'))
+  await act(async () => state.editor!.onSave())
+  const first = completeSave!
+  await act(async () => state.editor!.onChange('B'))
+  await act(async () => state.editor!.onSave())
+  await act(async () => state.editor!.onChange('C'))
+  await act(async () => state.editor!.onSave())
+  await act(async () => state.editor!.onChange('D'))
+  await act(async () => first())
+  const saves = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/fs.save'))
+  expect(saves.map(([, options]) => JSON.parse(String(options!.body)))).toMatchObject([
+    { content: 'A', revision: 'r1' }, { content: 'C', revision: 'r2' },
+  ])
+  await act(async () => completeSave!())
+  expect(disk).toBe('C')
+  expect(state.editor?.value).toBe('D')
+  expect(state.editor?.blame?.dirty).toBe(true)
+})
+
+it('does not run the queued save after a version conflict', async () => {
+  await setup()
+  const original = vi.mocked(fetch).getMockImplementation()!
+  let conflict!: () => void
+  vi.mocked(fetch).mockImplementation((url, options) => {
+    if (!String(url).endsWith('/fs.save')) return original(url, options)
+    return new Promise<Response>(resolve => {
+      conflict = () => resolve(Response.json({ ok: false, error: { code: 'revision-conflict', message: 'changed' } }, { status: 409 }))
+    })
+  })
+  await act(async () => state.editor!.onChange('first'))
+  await act(async () => state.editor!.onSave())
+  await act(async () => state.editor!.onChange('second'))
+  await act(async () => state.editor!.onSave())
+  await act(async () => conflict())
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/fs.save'))).toHaveLength(1)
+  expect(state.editor?.value).toBe('second')
+  expect(state.editor?.blame?.dirty).toBe(true)
+  expect(document.body.textContent).toContain('磁盘文件已变化')
+})
+
+it('keeps a conflicting undo to the old original dirty across reloads', async () => {
+  const service = await setup()
+  await act(async () => state.editor!.onChange('my draft'))
+  disk = 'external edit'; revision = 'external'
+  await act(async () => sockets.at(-1)!.change(['a.txt']))
+  await act(async () => state.editor!.onChange('disk'))
+  expect(state.editor?.blame?.dirty).toBe(true)
+  await act(async () => root!.unmount())
+  root = undefined
+  await mount(service)
+  await act(async () => sockets.at(-1)!.dispatchEvent(new Event('open')))
+  expect(state.editor?.value).toBe('disk')
+  expect(state.editor?.blame?.dirty).toBe(true)
+  expect(document.body.textContent).toContain('磁盘文件已变化')
+})
+
+it('only discards a conflicting draft after confirmation and a successful read', async () => {
+  await setup()
+  await act(async () => state.editor!.onChange('my draft'))
+  disk = 'updated on disk'
+  revision = 'new'
+  await act(async () => sockets.at(-1)!.change(['a.txt']))
+  const reload = document.querySelector<HTMLButtonElement>('[title="重新载入磁盘版本"]')!
+  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValue(true))
+  await act(async () => reload.click())
+  expect(state.editor?.value).toBe('my draft')
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ok: false, error: { code: 'not-found', message: 'missing' } }))
+  await act(async () => reload.click())
+  expect(state.editor?.value).toBe('my draft')
+  await act(async () => reload.click())
+  expect(state.editor?.value).toBe('updated on disk')
+  expect(state.editor?.blame).toMatchObject({ dirty: false, revision: 'new' })
+  expect(document.body.textContent).not.toContain('磁盘文件已变化')
+})
+
+async function renameInExplorer(path: string, name: string) {
+  const row = document.querySelector(`[data-tree-path="${path}"]`)
+  await act(async () => row!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
+  const rename = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === '重命名')
+  await act(async () => rename!.click())
+  const input = document.querySelector('.dvw-tree-rename')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, name)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+}
+
+it('saves an open dirty file under its new name after an explorer rename', async () => {
+  const items: FileEntry[] = [{ path: 'a.txt', name: 'a.txt', kind: 'file' }]
+  await setup(false, { paths: ['a.txt'], active: 'a.txt' }, [], [], defaultModelCatalog, () => [...items])
+  const orig = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation(async (url, options) => {
+    if (String(url).endsWith('/fs.rename')) {
+      const body = JSON.parse(String(options?.body))
+      items[0] = { path: body.nextPath, name: body.nextPath, kind: 'file' }
+      return Response.json({ ok: true, value: { ok: true } })
+    }
+    return orig(url, options)
+  })
+  await act(async () => state.editor!.onChange('pending edits'))
+  await renameInExplorer('a.txt', 'b.txt')
+  await act(async () => sockets.at(-1)!.change(['a.txt', 'b.txt']))
+  expect(document.querySelector('[data-tree-path="b.txt"]')).not.toBeNull()
+  expect(state.editor).toMatchObject({ uri: 'file:///tmp/audit/b.txt', value: 'pending edits' })
+  await act(async () => state.editor!.onSave())
+  const saved = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/fs.save'))
+  expect(saved.map(([, req]) => JSON.parse(String(req!.body)))).toMatchObject([{ path: 'b.txt', content: 'pending edits' }])
+  await act(async () => completeSave!())
+  expect(state.editor?.blame?.dirty).toBe(false)
+})
+
+it('preserves the original name and draft when a rename fails', async () => {
+  await setup(false, undefined, [], [], undefined, [{ path: 'a.txt', name: 'a.txt', kind: 'file' }])
+  await act(async () => state.editor!.onChange('my draft'))
+  const original = vi.mocked(fetch).getMockImplementation()!
+  vi.stubGlobal('alert', vi.fn())
+  vi.mocked(fetch).mockImplementation(async (url, options) => String(url).endsWith('/fs.rename')
+    ? Response.json({ ok: false, error: { code: 'target-exists', message: 'already exists' } }, { status: 409 })
+    : original(url, options))
+  await renameInExplorer('a.txt', 'b.txt')
+  expect(alert).toHaveBeenCalledWith('already exists')
+  expect(state.editor).toMatchObject({ uri: 'file:///tmp/audit/a.txt', value: 'my draft' })
+  expect(document.querySelector('[data-tab-path="b.txt"]')).toBeNull()
+})
+
+it('remaps directory descendants across panes and persisted drafts without matching similar prefixes', async () => {
+  await setup(false, {
+    groups: [
+      { id: 'left', paths: ['src/a.txt', 'src2/other.txt'], active: 'src/a.txt' },
+      { id: 'right', paths: ['src/b.txt'], active: 'src/b.txt' },
+    ],
+    layout: { kind: 'split', id: 'both', direction: 'horizontal', ratio: 0.5,
+      first: { kind: 'leaf', group: 'left' }, second: { kind: 'leaf', group: 'right' } },
+  }, [], [], undefined, [{ path: 'src', name: 'src', kind: 'directory' }])
+  await act(async () => state.panes.get('left')!.onChange('edited'))
+  await renameInExplorer('src', 'lib')
+  expect(state.panes.get('left')).toMatchObject({ uri: 'file:///tmp/audit/lib/a.txt', value: 'edited' })
+  expect(state.panes.get('right')?.uri).toBe('file:///tmp/audit/lib/b.txt')
+  expect(document.querySelector('[data-tab-path="src2/other.txt"]')).not.toBeNull()
+  await act(async () => window.dispatchEvent(new Event('pagehide')))
+  expect(JSON.parse(localStorage.getItem('dvw:drafts:s:/tmp/audit')!)).toMatchObject([{ path: 'lib/a.txt', draft: 'edited' }])
+})
+
+it('uses HEAD and index labels for staged changes in parent and child repositories', async () => {
+  await setupMultipleRepositories()
+  await act(async () => repositoryPanel('.').querySelector<HTMLElement>('.dvw-change')!.click())
+  expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+  await act(async () => repositoryPanel('modules/child').querySelector<HTMLElement>('.dvw-change')!.click())
+  expect(state.diff?.sourcePath).toBe('modules/child/same.txt')
+  expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+})
+
+it('previews, stages and unstages exact Git patches in a child repository, leaving the working file intact', async () => {
+  const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { execFileSync } = await import('node:child_process')
+  const { gitAction, gitStatus } = await import('../../src/host/host.ts')
+  const workspace = await mkdtemp(join(tmpdir(), 'dvw-hunks-'))
+  const child = join(workspace, 'modules/child')
+  const file = join(child, 'same.txt')
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: child, encoding: 'utf8' })
+  try {
+    await mkdir(child, { recursive: true })
+    git('init', '-q', '-b', 'main')
+    git('config', 'core.autocrlf', 'false')
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`)
+    await writeFile(file, lines.join(''))
+    git('add', 'same.txt')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'test fixture')
+    lines[1] = 'first edit\n'
+    lines[3] = 'nearby edit\n'
+    lines[30] = 'last edit\n'
+    await writeFile(file, lines.join(''))
+    const changes = (await gitStatus(workspace, 'modules/child')).changes
+    await setupMultipleRepositories(changes)
+    const previous = vi.mocked(fetch).getMockImplementation()!
+    const calls: string[] = []
+    const pending: Promise<Response>[] = []
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      const body = JSON.parse(String(options?.body))
+      if (!['diff', 'hunk.stage', 'hunk.unstage'].includes(body.action)) return previous(url, options)
+      calls.push(body.action)
+      const run = async () => {
+        try {
+          const value = await gitAction(workspace, body.action, body.path, body.value, body.repository)
+          const status = await gitStatus(workspace, 'modules/child')
+          changes.splice(0, changes.length, ...status.changes)
+          return Response.json({ ok: true, value })
+        } catch (cause) {
+          const { message, code } = cause as Error & { code: string }
+          return Response.json({ ok: false, error: { message, code } }, { status: 409 })
+        }
+      }
+      const result = run()
+      pending.push(result)
+      return result
+    })
+    const click = async (selector: string) => {
+      const target = document.querySelector<HTMLButtonElement>(selector)
+      expect(target, selector).not.toBeNull()
+      await act(async () => {
+        target!.click()
+        await Promise.all(pending.splice(0))
+      })
+    }
+    const childChange = '[data-repository="modules/child"] .dvw-change'
+    await click(childChange)
+    expect(state.diff?.versions).toEqual(['暂存区', '工作区'])
+    await click('[aria-label="按块暂存"]')
+    const patch = () => document.querySelector('.dvw-hunk-preview')?.textContent
+    expect(patch()).toContain('+first edit')
+    expect(patch()).toContain('+nearby edit')
+    expect(patch()).not.toContain('+last edit')
+    await click('[aria-label="下一个 Git 差异块"]')
+    expect(patch()).toContain('+last edit')
+    await click('[aria-label="暂存此块"]')
+    expect(patch()).toContain('+first edit')
+    expect(document.querySelectorAll(childChange)).toHaveLength(2)
+    expect(git('diff', '--cached')).toContain('+last edit')
+    expect(git('diff', '--cached')).not.toContain('+first edit')
+    await click(childChange)
+    expect(state.diff?.versions).toEqual(['HEAD', '暂存区'])
+    await click('[aria-label="按块取消暂存"]')
+    expect(patch()).toContain('+last edit')
+    await click('[aria-label="取消暂存此块"]')
+    expect(document.querySelector('[data-tab-path^="diff:"]')).toBeNull()
+    expect(document.querySelectorAll(childChange)).toHaveLength(1)
+    expect(git('diff', '--cached')).toBe('')
+    expect(await readFile(file, 'utf8')).toBe(lines.join(''))
+    expect(calls).toEqual(['diff', 'hunk.stage', 'diff', 'hunk.unstage'])
+
+    // A file changed after previewing must never apply another patch by stale ordinal.
+    await click(childChange)
+    await act(async () => state.diff!.reviewActions!.staging!.preview(1, 31))
+    expect(patch()).toContain('+last edit')
+    await writeFile(file, lines.join('').replace('last edit', 'changed externally'))
+    await click('[aria-label="暂存此块"]')
+    expect(document.querySelector('.dvw-hunk-panel [role=alert]')?.textContent).toContain('差异已变化')
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="暂存此块"]')?.disabled).toBe(true)
+    expect(git('diff', '--cached')).toBe('')
+  } finally {
+    await rm(workspace, { recursive: true, force: true })
+  }
+}, 20_000)

@@ -68,7 +68,7 @@ button.dvw-bottom-title{cursor:pointer}.dvw-bottom-title:hover,.dvw-bottom-title
 .dvw-git-merge textarea{height:auto;resize:vertical;font-family:monospace;padding:6px;white-space:pre}
 .dvw-git-merge form>button{margin-top:8px}
 .dvw-git-diff-view{position:absolute;inset:0;display:flex;flex-direction:column;min-width:0;min-height:0}
-.dvw-git-diff-view{container-type:inline-size;--dvw-diff-gap:clamp(20px,3.5cqw,46px)}
+.dvw-git-diff-view{container-type:size;--dvw-diff-gap:clamp(20px,3.5cqw,46px)}
 .dvw-git-diff-bar{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);align-items:center;gap:8px;flex:none;height:35px;padding:0 6px 0 8px;border-bottom:1px solid var(--dvw-border);font-size:12px}
 .dvw-git-diff-view[data-jetbrains=true]:has(.dvw-monaco-diff[data-mode=split]) .dvw-git-diff-bar{grid-template-columns:minmax(0,min(calc((100% + var(--dvw-diff-gap) - 14px)/2 - 8px),55%)) auto minmax(max-content,1fr)}
 .dvw-git-diff-revisions,.dvw-git-diff-from,.dvw-git-diff-actions{display:flex;align-items:center;white-space:nowrap}
@@ -89,6 +89,33 @@ button.dvw-bottom-title{cursor:pointer}.dvw-bottom-title:hover,.dvw-bottom-title
   .dvw-git-diff-view .dvw-git-diff-bar,.dvw-git-diff-view[data-jetbrains=true]:has(.dvw-monaco-diff[data-mode=split]) .dvw-git-diff-bar{grid-template-columns:minmax(0,1fr) auto;gap:4px;padding-inline:4px}
   .dvw-git-diff-path,.dvw-git-diff-to,.dvw-git-diff-lines{display:none}
   .dvw-git-diff-actions .dvw-diff-preview-switch .dvw-mode-button{font-size:0;padding-inline:4px}
+}
+.dvw-hunk-tools>.dvw-mode-button{color:var(--dvw-accent);padding-inline:6px;gap:3px}
+.dvw-git-diff-view[data-theme=dark] .dvw-hunk-tools>.dvw-mode-button{color:color-mix(in srgb,var(--dvw-accent) 55%,white)}
+.dvw-hunk-tools>.dvw-mode-button[aria-expanded=true]{background:var(--dvw-active)}
+.dvw-hunk-panel{position:absolute;z-index:12;right:6px;top:calc(100% + 3px);width:min(570px,100% - 12px);max-height:min(440px,100cqh - 46px);display:flex;flex-direction:column;overflow:auto;white-space:normal;border:1px solid var(--dvw-border);background:var(--dvw-surface-2);color:var(--dvw-text);border-radius:7px;box-shadow:0 6px 22px #0003}
+.dvw-hunk-panel>header,.dvw-hunk-panel>footer{flex:none;display:flex;align-items:center;gap:4px;padding:6px}
+.dvw-hunk-panel>footer{justify-content:space-between;padding-left:10px}
+.dvw-hunk-panel>footer>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--dvw-text-2)}
+.dvw-hunk-panel select{flex:1;min-width:0;height:25px;padding:0 4px;font:inherit;font-variant-numeric:tabular-nums;color:inherit;background:var(--dvw-surface-1);border:1px solid var(--dvw-border);border-radius:4px}
+.dvw-hunk-panel [role=alert]{flex:none;padding:5px 10px;overflow-wrap:anywhere;color:var(--dvw-error)}
+.dvw-hunk-panel .dvw-hunk-apply{display:flex;flex:none;align-items:center;gap:4px;height:26px;padding:0 10px;border:none;border-radius:4px;font:inherit;background:var(--dvw-accent);color:white;cursor:pointer}
+.dvw-hunk-apply:hover{filter:brightness(1.1)}
+.dvw-hunk-apply:disabled{opacity:.6;cursor:default}
+.dvw-hunk-panel .dvw-hunk-preview{overflow:auto;min-height:40px;margin:0;padding:6px 0;white-space:pre;font:12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4;color:var(--dvw-text);background:var(--dvw-surface-1);border-block:1px solid var(--dvw-border)}
+.dvw-hunk-preview code{display:block;width:max-content;min-width:100%;font:inherit}
+.dvw-hunk-preview span{display:block;padding-inline:10px}
+.dvw-hunk-preview [data-kind=add]{background:color-mix(in srgb,var(--dvw-success) 18%,transparent)}
+.dvw-hunk-preview [data-kind=remove]{background:color-mix(in srgb,var(--dvw-error) 17%,transparent)}
+@container (max-width:780px){
+  .dvw-git-diff-actions .dvw-mode-button{font-size:0;gap:0;padding-inline:4px}
+  .dvw-git-diff-actions .dvw-mode-button>.codicon{font-size:15px}
+  .dvw-git-diff-actions .dvw-hunk-tools>.dvw-mode-button{font-size:12px;gap:3px}
+  .dvw-git-diff-lines{display:none}
+}
+@container (max-width:430px){
+  .dvw-git-diff-actions .dvw-hunk-tools>.dvw-mode-button span:not(.codicon),.dvw-git-diff-count{display:none}
+  .dvw-git-diff-revisions{overflow:hidden}
 }
 .dvw-git-diff-body{position:relative;flex:1;min-width:0;min-height:0;overflow:hidden}
 .dvw-monaco-diff .monaco-editor :is(.char-insert,.char-delete){background-color:transparent}

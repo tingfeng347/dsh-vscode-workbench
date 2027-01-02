@@ -53,6 +53,7 @@ export function noStagedCommitNotice(hasUnstagedChanges: boolean): GitActionNoti
 export function gitActionErrorNotice(action: string, error: unknown, hasUnstagedChanges = true): GitActionNotice {
   const raw = errorText(error)
   const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
+  if (code === 'network') return { title: '无法确认 Git 操作结果', message: raw }
   if (code === 'model-unavailable' || code === 'llm-unavailable') {
     return {
       title: '无法生成提交信息',
